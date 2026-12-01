@@ -1,0 +1,52 @@
+MOJE AUTA — DZIENNIK SERWISOWY
+
+1. Rozpakuj cały folder i dwukrotnie kliknij Start.cmd. Jeśli przeglądarka
+   się nie otworzy, wpisz http://127.0.0.1:8765/ w pasku adresu. Uruchomienie
+   z terminala na systemie z Node.js: node server.mjs
+
+2. Przy pierwszym uruchomieniu poczekaj na komunikat „Gotowy do pracy offline”
+   w menu bocznym lub sprawdź stan w Ustawieniach. Następnie możesz zainstalować
+   aplikację z menu przeglądarki. Po zapisaniu plików przez Service Workera
+   aplikację można otwierać pod tym samym adresem, także po zamknięciu serwera.
+
+3. Przykładową Škodę możesz usunąć w Ustawieniach. Kliknij „Dodaj auto”
+   i wpisz lub wklej 17 znaków VIN. Aplikacja odczyta numer automatycznie,
+   pokaże rozpoznane dane i otworzy formularz. Uzupełnij pozostałe pola.
+   Możesz też wybrać „Uzupełnij ręcznie”. Zapisany pojazd pojawi się na
+   liście u góry. „Najbliższe zadania” porównują terminy
+   kalendarzowe z szacowanym czasem do osiągnięcia limitu km. Bez wystarczających
+   danych przyjmują 40 km dziennie.
+
+   W Ustawieniach, w sekcji „Pojazdy w garażu”, edytujesz dowolne auto albo
+   usuwasz je wraz z dziennikiem i półką. Własną nazwę, rocznik i VIN możesz
+   zmienić w formularzu auta. „Odczytaj VIN” podpowiada dane z wbudowanej
+   bazy. Uzupełnia puste pola, gdy wynik jest jednoznaczny. Odczyt zależy
+   od producenta i sposobu kodowania VIN. Rok modelowy sprawdź z dokumentami.
+   Dekoder korzysta m.in. z instrukcji kodowania VIN FCA dla lat modelowych
+   2019 i 2020. Według tych instrukcji rozpoznaje m.in. wybrane wersje
+   Chryslera Pacifica i Voyagera oraz wybrane modele Dodge'a i Jeepa.
+   Dane Mazdy pochodzą z biuletynów producenta i wzorców VIN w NHTSA vPIC.
+   Odczyt obejmuje m.in. popularne warianty Mazdy 3 (BN) z lat modelowych
+   2017–2018 oraz wybrane wzorce Mazdy 3 (BP), Mazdy 6, CX-3, CX-5, CX-9 i MX-5.
+
+4. Ustawienia → Eksportuj kopię zapisuje wszystkie auta, części, odczyty
+   i ustawienia w jednym pliku JSON. Import poprosi o potwierdzenie i zastąpi
+   dane garażu. W zakładce Koszty pobierzesz historię wybranego auta w CSV
+   lub JSON. Do przenoszenia całego garażu między urządzeniami użyj pełnej kopii.
+
+Na smartfonie aplikacja korzysta z dolnego paska nawigacji. Aby zainstalować ją
+na telefonie, skopiuj pliki na telefon i udostępnij je w serwerze statycznym
+działającym na nim pod adresem localhost, albo otwórz je z lokalnego serwera
+w sieci domowej przez HTTPS z certyfikatem zaufanym przez telefon. Adres
+localhost komputera jest dostępny na komputerze. Po otwarciu aplikacji sprawdź
+gotowość do pracy offline w Ustawieniach. W Safari na iPhonie użyj opcji
+„Dodaj do ekranu początkowego”.
+
+Dane są przechowywane w LocalStorage danej przeglądarki i adresu. Usunięcie
+danych witryny w przeglądarce usuwa również garaż. Zachowuj kopię JSON poza
+przeglądarką. Aplikacja nie używa konta, chmury ani połączeń z usługami zewnętrznymi.
+
+Aktualizacja istniejącej instalacji: uruchom Start.cmd z nowej paczki
+i odśwież aplikację pod tym samym adresem. Jeśli widzisz starszy interfejs,
+zaczekaj chwilę na aktualizację Service Workera i odśwież jeszcze raz.
+Dotychczasowe dane pozostają w tej samej przeglądarce i profilu.
