@@ -210,3 +210,12 @@ dialog::backdrop{background:#02061791}
 @media(max-width:385px){.vin-input{grid-template-columns:1fr}.vin-input .button{justify-self:start}}
 @media(max-width:360px){.mobile-brand{display:none}.form-grid{grid-template-columns:1fr}.tile-icon,.task-icon{width:30px;height:30px}.cost-row{gap:8px;font-size:13px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
+
+/* Szybki serwis i podgląd importu */
+.hero-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.hero-actions .button:not(.primary){background:#152238;border-color:#516279;color:#f1f5f9}
+.hero-actions .button:not(.primary):hover{background:#26364b;border-color:#6e829b}
+.merge-conflicts{padding-inline-start:20px;overflow-wrap:anywhere;display:grid;gap:12px}
+.merge-conflicts label{display:grid;gap:4px;margin-top:5px}
+.merge-conflicts select{width:100%;min-width:0}
+@media(max-width:480px){.task-list li:has([data-action=export-calendar]){display:grid;grid-template-columns:30px minmax(0,1fr) repeat(2,44px)}.task-list li:has([data-action=export-calendar])>.badge{grid-column:2;grid-row:2;justify-self:start}.task-list li:has([data-action=export-calendar])>.button{grid-row:1}.task-list li:has([data-action=export-calendar])>.button:nth-last-child(2){grid-column:3}.task-list li:has([data-action=export-calendar])>.button:last-child{grid-column:4}}

@@ -286,8 +286,8 @@ function dailyDistance(vehicle) {
     record.mileage !== null && record.date < (vehicle.mileageDate || localDate()) && record.mileage < vehicle.mileage);
   points.sort(sortRecords);
   const baseline = points.find(record => dayDistance(record.date,vehicle.mileageDate || localDate()) >= 14);
-  if (!baseline || !vehicle.mileageDate) return 40;
-  return Math.max(1,(vehicle.mileage - baseline.mileage) / dayDistance(baseline.date,vehicle.mileageDate));
+  if (!baseline || !vehicle.mileageDate) return {km:40,estimated:true};
+  return {km:Math.max(1,(vehicle.mileage - baseline.mileage) / dayDistance(baseline.date,vehicle.mileageDate)),estimated:false};
 }
 
 function dateDeadline(date, today, interval = 0) {
@@ -324,9 +324,6 @@ function serviceDeadline(vehicle,type,today,daily) {
   return {limits,next:limits[0],color:colors.includes('red') ? 'red' : colors.includes('yellow') ? 'yellow' : 'green',progress};
 }
 
-function legalDate(vehicle) {
-  return vehicle.tankDue || (vehicle.tankStart ? shiftMonths(vehicle.tankStart,120) : '');
-}
 
 function miniProgress(progress,color,label) {
   return '<div class="progress" role="progressbar" aria-label="' + esc(label) +
@@ -370,44 +367,48 @@ function gaugeArt() {
 
 function dashboard(vehicle) {
   const today = localDate();
-  const daily = dailyDistance(vehicle);
+  const rate = dailyDistance(vehicle);
+  const staleMileage = !vehicle.mileageDate || dayDistance(vehicle.mileageDate,today)>30 || vehicle.mileageDate>today;
+  const daily = staleMileage ? 40 : rate.km;
   const oil = serviceDeadline(vehicle,'oil',today,daily);
   const lpg = serviceDeadline(vehicle,'lpg',today,daily);
   const technical = dateDeadline(vehicle.technical,today);
   const oc = dateDeadline(vehicle.oc,today);
   const ac = dateDeadline(vehicle.ac,today);
-  const tank = vehicle.hasLpg ? dateDeadline(legalDate(vehicle),today) : null;
+  const tank = vehicle.hasLpg ? dateDeadline(vehicle.tankDue,today) : null;
   const insurance = [oc,ac].filter(Boolean).sort((a,b) => a.value - b.value)[0];
   const tasks = [
     {name:'Serwis olejowy',deadline:oil.next,icon:'oil',action:'new-oil'},
     ...(vehicle.hasLpg ? [{name:'Serwis instalacji LPG',deadline:lpg.next,icon:'flame',action:'new-lpg'},
-      {name:'Legalizacja butli LPG',deadline:tank,icon:'flame',action:'edit-vehicle'}] : []),
-    {name:'Badanie techniczne',deadline:technical,icon:'calendar',action:'edit-vehicle'},
-    {name:'Koniec polisy OC',deadline:oc,icon:'shield',action:'edit-vehicle'},
-    {name:'Koniec polisy AC',deadline:ac,icon:'shield',action:'edit-vehicle'}
+      {key:'tank',name:'Ważność butli LPG',deadline:tank,icon:'flame',action:'edit-vehicle'}] : []),
+    {key:'technical',name:'Badanie techniczne',deadline:technical,icon:'calendar',action:'edit-vehicle'},
+    {key:'oc',name:'Koniec polisy OC',deadline:oc,icon:'shield',action:'edit-vehicle'},
+    {key:'ac',name:'Koniec polisy AC',deadline:ac,icon:'shield',action:'edit-vehicle'}
   ].filter(task => task.deadline).sort((a,b) => priority(a.deadline,daily) - priority(b.deadline,daily));
   const description = [vehicle.nickname,vehicleModel(vehicle),vehicle.year,vehicle.registration].filter(Boolean).join(' · ');
-  const tankText = 'Butla: ' + (tank ? formattedDate(tank.date) : 'brak daty');
+  const tankText = 'Butla: ' + (tank ? formattedDate(tank.date) : 'wpisz ważność z dokumentu');
+  const dated=calendarEvents(vehicle,today);
   const insuranceText = [oc ? 'OC: ' + formattedDate(oc.date) : '',ac ? 'AC: ' + formattedDate(ac.date) : ''].filter(Boolean).join(' · ');
   const isMazda3 = normalize(vehicle.make.trim()) === 'mazda' && /^(?:Mazda\s*)?3(?:[\s(]|$)/i.test(vehicle.model.trim());
-  const headingActions = (vehicle.demo ? badge('Dane przykładowe','accent') : '') + button('Edytuj auto','edit-vehicle','edit');
+  const headingActions = (vehicle.demo ? badge('Dane przykładowe','accent') : '') + button('Edytuj auto','edit-vehicle','edit') + (dated.length ? button('Dodaj terminy do kalendarza','export-calendar','calendar') : '');
   return heading('Kokpit',description,headingActions,isMazda3 ? 'kokpit-mazda.png' : undefined) +
     '<section class="hero" aria-label="Aktualny przebieg">' + gaugeArt() + '<div class="hero-copy"><div class="hero-label">' + icon('gauge') +
     ' Aktualny przebieg</div><div class="hero-number"><strong>' + number.format(vehicle.mileage) +
     '</strong><span>km</span></div><p>' + (vehicle.mileageDate ? 'Ostatnia aktualizacja: ' + formattedDate(vehicle.mileageDate) : 'Dodaj odczyt licznika') +
-    '</p></div><div class="hero-actions">' + button('Aktualizuj licznik','mileage','plus') + '</div></section>' +
+    '</p>' + (staleMileage ? '<p><strong>Zaktualizuj przebieg.</strong> Terminy kilometrowe są orientacyjne przy odczycie starszym niż 30 dni.</p>' : '') + '</div><div class="hero-actions">' + button('Dodaj serwis','quick-service','plus','primary') + button('Aktualizuj licznik','mileage','gauge') + '</div></section>' +
     section('Terminy i przeglądy') + '<div class="tiles">' + serviceTile('oil',oil,'') +
     (vehicle.hasLpg ? serviceTile('lpg',lpg,tankText) : tile('Instalacja LPG','flame','blue',null,'Włącz LPG w danych auta')) +
     tile('Badanie techniczne','calendar','yellow',technical,technical ? formattedDate(technical.date) : 'Ustaw datę w danych auta') +
     tile('Ubezpieczenie OC/AC','shield','green',insurance,insuranceText || 'Ustaw daty w danych auta') + '</div>' +
-    section('Najbliższe zadania','Szacowany dystans dzienny: ' + number.format(Math.round(daily)) + ' km') +
+    section('Najbliższe zadania',(staleMileage || rate.estimated ? 'Do sortowania przyjęto orientacyjnie ' : 'Na podstawie odczytów: ok. ') + number.format(Math.round(daily)) + ' km dziennie') +
     (tasks.length ? '<ul class="panel task-list">' + tasks.map(task => {
       const {deadline} = task;
       const color = deadlineColor(deadline);
       return '<li>' + pictogram(task.icon,color,'task-icon') + '<span class="task-name"><strong>' + task.name +
         '</strong><small>' + (deadline.date ? formattedDate(deadline.date) : 'Przy ' + km(deadline.target)) + '</small></span>' +
         badge(deadlineDetail(deadline),color) + button((task.action === 'edit-vehicle' ? 'Edytuj termin: ' : 'Dodaj wpis: ') + task.name,task.action,
-          task.action === 'edit-vehicle' ? 'edit' : 'plus','icon-button') + '</li>';
+          task.action === 'edit-vehicle' ? 'edit' : 'plus','icon-button') +
+         (dated.some(item=>item.key===task.key) ? button('Dodaj do kalendarza','export-calendar','calendar','icon-button',task.key,'Dodaj do kalendarza: '+task.name) : '') + '</li>';
     }).join('') + '</ul>' : empty('Brak zaplanowanych zadań','Ustaw daty w danych auta lub dodaj wpis serwisowy z interwałem.','calendar'));
 }
 
@@ -557,7 +558,7 @@ function settings() {
     offlineReady ? 'Aplikacja jest gotowa do pracy offline na tym urządzeniu.' :
     'Poczekaj na zapisanie plików aplikacji w pamięci przeglądarki.';
   return heading('Ustawienia','Garaż, kopia zapasowa i wygląd') + vehicleManager() + '<div class="settings-grid settings-options">' +
-    '<section class="panel"><h2>Kopia zapasowa</h2><p>Plik JSON zawiera wszystkie auta, odczyty, wpisy, stan półek i ustawienia. Import zastępuje dane garażu w tej przeglądarce.</p>' +
+    '<section class="panel"><h2>Kopia zapasowa</h2><p>Plik JSON zawiera auta, odczyty, wpisy, stan półek i ustawienia. Po wybraniu pliku zobaczysz podgląd scalenia. Cały garaż zastąpisz tylko po osobnym potwierdzeniu.</p>' +
     '<div class="row-actions">' + button('Eksportuj kopię','export-backup','download','primary') + button('Importuj kopię','import-backup','upload') + '</div></section>' +
     '<section class="panel"><h2>Instalacja i tryb offline</h2><p>' + localMessage + '</p>' +
     (installPrompt ? button('Zainstaluj aplikację','install','download') :
@@ -791,7 +792,7 @@ function vehicleForm(vehicle) {
   const lpgFields = '<div class="form-grid wide" id="lpg-fields"' + (current.hasLpg ? '' : ' hidden') + '>' +
     dateField('tankStart','Data produkcji lub legalizacji butli',current.tankStart) +
     dateField('tankDue','Ważność butli z dokumentu',current.tankDue) +
-    '<p class="form-note">Data z dokumentu ma pierwszeństwo. Jeśli jej nie wpiszesz, termin wyliczymy po 10 latach od podanej daty produkcji lub legalizacji.</p></div>';
+    '<p class="form-note">Do przypomnienia używamy wyłącznie daty ważności wpisanej z dokumentu, nie wyliczamy jej z daty produkcji.</p></div>';
   dialog(vehicle ? 'Edytuj auto' : 'Dodaj auto','<div class="form-grid"><div class="vin-fields wide">' +
     (vehicle ? '' : '<p id="vin-intro" class="form-note vin-intro">Wpisz lub wklej 17 znaków VIN. Dane odczytamy automatycznie.</p>') +
     '<div class="vin-input">' + textField('vin','Numer VIN',current.vin,'autocapitalize="characters" spellcheck="false" autocomplete="off"' +
@@ -886,16 +887,28 @@ function recordFields(record) {
       '> ' + filter + '</label>').join('') + '</fieldset>' + interval;
 }
 
-function recordForm(vehicle,{record=null,type='repair',part=null} = {}) {
-  const initial = record || {...serviceDefaults(type),mileage:vehicle.mileage,title:part?.name || '',code:part?.code || '',category:part?.category || ''};
+function quickDefaults(vehicle,type) {
+  const d=serviceDefaults(type);
+  if (type !== 'oil') return d;
+  const previous=vehicle.records.filter(r => r.type==='oil' && r.date<=localDate()).sort(sortRecords)[0];
+  return previous ? {...d,oilViscosity:previous.oilViscosity,oilModel:previous.oilModel,
+    intervalKm:previous.intervalKm,intervalMonths:previous.intervalMonths} : d;
+}
+
+function recordForm(vehicle,{record=null,type='repair',part=null,quick=false} = {}) {
+  const initial = record || {...(quick ? quickDefaults(vehicle,type) : serviceDefaults(type)),mileage:vehicle.mileage,title:part?.name || '',code:part?.code || '',category:part?.category || ''};
+  const stocked = vehicle.shelf.filter(item => item.quantity>0);
+  const inlinePart = quick && stocked.length ? '<div id="quick-parts" class="wide form-grid"' + (type==='repair'?'':' hidden') + '>' +
+    selectField('quickPart','Część z półki (opcjonalnie)',[['','Bez części z półki'],...stocked.map(item=>[item.id,item.name+(item.code?' · '+item.code:'')+' · '+item.quantity+' szt.'])],'',true) +
+    '<div class="wide" id="quick-count"></div></div>' : '';
   const types = Object.entries(TYPES).map(([key,value]) => [key,value.name]);
   const serviceFields = '<div id="record-fields" class="wide form-grid">' + recordFields(initial) + '</div>';
   const mountFields = part ? '<p class="form-note">Z półki: ' + esc(part.name) + (part.code ? ' · ' + esc(part.code) : '') +
     ' · na stanie ' + part.quantity + ' szt.</p>' + numericField('quantity','Zamontowano [szt.]',1,1,part.quantity,'required') : '';
-  dialog(record ? 'Edytuj wpis' : part ? 'Zapisz montaż części' : 'Dodaj wpis serwisowy','<div class="form-grid">' +
+  dialog(record ? 'Edytuj wpis' : part ? 'Zapisz montaż części' : quick ? 'Dodaj serwis' : 'Dodaj wpis serwisowy','<div class="form-grid">' +
     (record ? '<p class="form-note">' + esc(TYPES[initial.type].name) + '</p>' : selectField('type','Typ wpisu',types,initial.type,true)) +
     dateField('date','Data wykonania',initial.date,'required') + numericField('mileage','Przebieg [km]',initial.mileage,0,9999999) +
-    serviceFields + mountFields + costField(record && initial.cost !== null ? (initial.cost / 100).toFixed(2).replace('.',',') : '') +
+    inlinePart + serviceFields + mountFields + costField(record && initial.cost !== null ? (initial.cost / 100).toFixed(2).replace('.',',') : '') +
     multiField('note','Notatka (opcjonalnie)',initial.note) +
     (record?.parts.length ? '<p class="form-note">Z półki: ' + esc(record.parts.map(partLabel).join(', ')) + '</p>' : '') + '</div>',data => {
     const kind = record?.type || dataText(data,'type');
@@ -907,21 +920,41 @@ function recordForm(vehicle,{record=null,type='repair',part=null} = {}) {
     for (const key of ['intervalKm','intervalMonths']) entry[key] = dataNumber(data,key);
     if (kind === 'repair' && !entry.title) return requireText('title','Wpisz nazwę części lub naprawy.');
     if (kind === 'lpg' && !entry.scope) return requireText('scope','Wpisz zakres serwisu LPG.');
-    const quantity = dataNumber(data,'quantity');
-    if (part) entry.parts = [{name:part.name,code:part.code,quantity}];
+    const chosenPart=part || (quick && kind==='repair' ? stocked.find(item=>item.id===dataText(data,'quickPart')) : null);
+    const quantity=dataNumber(data,part?'quantity':'quickQuantity');
+    if(chosenPart){
+      if(!Number.isInteger(quantity)||quantity<1||quantity>chosenPart.quantity) return requireText(part?'quantity':'quickQuantity','Podaj ilość dostępną na półce.');
+      entry.parts=[{name:chosenPart.name,code:chosenPart.code,quantity}];
+    }
     let updated = {...vehicle,hasLpg:vehicle.hasLpg || kind === 'lpg',
       records:record ? vehicle.records.map(item => item.id === record.id ? entry : item) : [...vehicle.records,entry],
-      shelf:part ? vehicle.shelf.map(item => item.id === part.id ? {...item,quantity:item.quantity - quantity} : item) : vehicle.shelf};
+      shelf:chosenPart ? vehicle.shelf.map(item => item.id === chosenPart.id ? {...item,quantity:item.quantity - quantity} : item) : vehicle.shelf};
     if (entry.mileage !== null && entry.date <= localDate() &&
         (entry.mileage > vehicle.mileage || (!vehicle.mileageDate && entry.mileage === vehicle.mileage))) {
       updated = updateReading(updated,entry.mileage,entry.date);
     }
-    return saveVehicle(updated,part ? 'Zapisano montaż i zaktualizowano stan półki.' : 'Zapisano wpis serwisowy.');
+    return saveVehicle(updated,chosenPart ? 'Zapisano montaż i zaktualizowano stan półki.' : 'Zapisano wpis serwisowy.');
   },{focus:record?.type === 'repair' ? 'title' : record ? 'date' : 'type',remove:record ? () => confirmAction('Usunąć wpis?',
     record.parts.length ? 'Wpis zniknie z dziennika. Ilość części można zmienić w zakładce Moja półka.' : 'Wpis zostanie usunięty z dziennika auta.',
     'Usuń wpis',() => saveVehicle({...vehicle,records:vehicle.records.filter(item => item.id !== record.id)},'Usunięto wpis.')) : null});
+  const partPicker=$('#dialog [name=quickPart]');
+  partPicker?.addEventListener('change',event=>{
+    const item=stocked.find(x=>x.id===event.target.value);
+    $('#quick-count').innerHTML=item ? numericField('quickQuantity','Zamontowano [szt.]',1,1,item.quantity,'required') : '';
+    if(item){
+      $('#dialog [name=title]').value=item.name;
+      $('#dialog [name=code]').value=item.code;
+      $('#dialog [name=category]').value=item.category;
+    }
+  });
   $('#dialog [name=type]')?.addEventListener('change',event => {
-    $('#record-fields').innerHTML = recordFields({...initial,type:event.target.value});
+    const next=event.target.value;
+    $('#record-fields').innerHTML = recordFields(quick ? quickDefaults(vehicle,next) : {...initial,type:next});
+    if(partPicker){
+      $('#quick-parts').hidden=next!=='repair';
+      partPicker.value='';
+      $('#quick-count').innerHTML='';
+    }
   });
 }
 
@@ -954,6 +987,47 @@ function download(content,mime,name) {
   setTimeout(() => URL.revokeObjectURL(url),2000);
 }
 
+function calendarEvents(vehicle,today=localDate()) {
+  if(!vehicle||vehicle.demo)return [];
+  return [
+    {key:'technical',title:'Badanie techniczne',date:vehicle.technical},
+    {key:'oc',title:'Koniec polisy OC',date:vehicle.oc},
+    {key:'ac',title:'Koniec polisy AC',date:vehicle.ac},
+    {key:'tank',title:'Koniec ważności butli LPG',date:vehicle.hasLpg?vehicle.tankDue:''}
+  ].filter(item=>validDate(item.date)&&item.date>=today);
+}
+function icsText(value) {
+  return String(value).replace(/[\x00-\x09\x0B\x0C\x0E-\x1F\x7F]/g,'').replace(/\\/g,'\\\\')
+    .replace(/\r\n|\r|\n/g,'\\n').replace(/([,;])/g,'\\$1');
+}
+function icsFold(line) {
+  const lines=[];let part='',size=0;
+  for(const char of line){
+    const cp=char.codePointAt(0),next=cp<128?1:cp<2048?2:cp<65536?3:4;
+    if(size+next>75){lines.push(part);part=' ';size=1;}
+    part+=char;size+=next;
+  }
+  lines.push(part);return lines.join('\r\n');
+}
+function buildCalendar(vehicle,events,now=new Date()) {
+  const stamp=now.toISOString().replace(/[-:]|\.\d{3}/g,'');
+  const uid=String(vehicle.id).split('').map(char=>char.charCodeAt(0).toString(16).padStart(4,'0')).join('');
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Moje Auta//Kalendarz serwisowy//PL','CALSCALE:GREGORIAN'];
+  for(const event of events){
+    const summary=icsText(event.title+' · '+[vehicle.nickname,vehicle.make,vehicle.model].filter(Boolean).join(' '));
+    lines.push('BEGIN:VEVENT','UID:'+uid+'-'+event.key+'@moje-auta.local','DTSTAMP:'+stamp,
+      'DTSTART;VALUE=DATE:'+event.date.replace(/-/g,''),'TRANSP:TRANSPARENT','SUMMARY:'+summary);
+    for(const days of [30,7])lines.push('BEGIN:VALARM','ACTION:DISPLAY','TRIGGER:-P'+days+'D','DESCRIPTION:'+summary,'END:VALARM');
+    lines.push('END:VEVENT');
+  }
+  return lines.concat('END:VCALENDAR').map(icsFold).join('\r\n')+'\r\n';
+}
+function exportCalendar(vehicle,key) {
+  const events=calendarEvents(vehicle).filter(e=>!key||e.key===key);
+  if(!events.length)return toast('Brak aktualnych terminów kalendarzowych w tym aucie.');
+  download(buildCalendar(vehicle,events),'text/calendar;charset=utf-8','moje-auta-terminy-'+localDate()+'.ics');
+  toast('Zaimportuj plik .ics do kalendarza i sprawdź alarmy. Po zmianie terminu zaktualizuj go także w kalendarzu.');
+}
 function exportJson(value,name) {
   download(JSON.stringify(value,null,2),'application/json;charset=utf-8',name + '.json');
 }
@@ -1018,6 +1092,7 @@ const actions = {
   'vin-year':(_vehicle,value) => applyVinField('year',value),
   'mileage':vehicle => mileageForm(vehicle),
   'new-record':vehicle => recordForm(vehicle),
+  'quick-service':vehicle => {if(vehicle)recordForm(vehicle,{quick:true});},
   'new-oil':vehicle => recordForm(vehicle,{type:'oil'}),
   'new-lpg':vehicle => recordForm(vehicle,{type:'lpg'}),
   'edit-record':(vehicle,key) => {
@@ -1033,6 +1108,7 @@ const actions = {
   'theme':() => save({...garage,theme:garage.theme === 'dark' ? 'light' : 'dark'}),
   'close-dialog':() => $('#dialog').close(),
   'export-csv':vehicle => exportCsv(vehicle),
+  'export-calendar':exportCalendar,
   'export-history':vehicle => exportJson({version:1,exportedAt:new Date().toISOString(),vehicle},historyName(vehicle)),
   'export-backup':() => exportJson(garage,'moje-auta-kopia-' + localDate()),
   'import-backup':() => $('#backup-file').click(),
@@ -1077,6 +1153,112 @@ $('#dialog').addEventListener('submit',event => {
   event.preventDefault();
   if (dialogSubmit?.(readData()) === true && $('#dialog').open) $('#dialog').close();
 });
+function mergeBackup(local,backup,selected=new Set()) {
+  const count={cars:0,records:0,parts:0,readings:0,mileage:0,duplicates:0,conflicts:0,resolved:0};
+  const notes=[];
+  const flag=(name,label,choice=null,stableKey='')=>{
+    count.conflicts++;
+    const key=stableKey||String(count.conflicts);
+    if(notes.length<25) notes.push({name,label,key,choice});
+    return Boolean(choice && notes.length<=25 && selected.has(key) && notes.some(n=>n.key===key));
+  };
+  const makeVin=v=>!v.demo&&isVin(normalizeVin(v.vin))?normalizeVin(v.vin):'';
+  const canonical=x=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':x&&typeof x==='object'?
+    '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x);
+  const sig=({id,...value})=>canonical(value);
+  const partCode=x=>x.code.trim().toUpperCase();
+  const fields=['make','model','nickname','year','engine','vin','registration','technical','oc','ac','hasLpg','tankStart','tankDue'];
+  const formKey=x=>Array.from(x,c=>c.codePointAt(0).toString(16)).join('_');
+  const fuse=(left,right,kind,name,carId)=>{
+    const out=[...left], ids=new Map(out.map((x,i)=>[x.id,i])), tokens=new Map(), codes=new Map();
+    const add=(map,key,delta)=>map.set(key,(map.get(key)||0)+delta);
+    for(const x of out){add(tokens,sig(x),1);if(kind==='parts'&&partCode(x))add(codes,partCode(x),1);}
+    for(const entry of right){
+      const i=ids.get(entry.id)??-1, token=sig(entry);
+      if(i>=0){
+        const prior=out[i];
+        if(sig(prior)===token){count.duplicates++;continue;}
+        const original=sig(prior), nextCode=kind==='parts'?partCode(entry):'', currentCode=kind==='parts'?partCode(prior):'';
+        const sameContent=(tokens.get(token)||0)>(original===token?1:0);
+        const duplicateCode=nextCode&&(codes.get(nextCode)||0)>(currentCode===nextCode?1:0);
+        const label=kind==='parts' ? 'Różne wersje części: '+entry.name : 'Różne wersje wpisu: '+(entry.title||TYPES[entry.type].name)+' · '+entry.date;
+        const describe=x=>kind==='parts' ?
+          x.name+(x.code?' · '+x.code:'')+' · '+x.quantity+' szt.'+(x.note?' · '+x.note.slice(0,100):'') :
+          (x.title||TYPES[x.type].name)+' · '+x.date+' · '+(x.mileage===null?'bez przebiegu':km(x.mileage))+' · '+(x.cost===null?'bez kwoty':money(x.cost))+
+           (x.scope?' · '+x.scope.slice(0,90):'')+(x.oilModel?' · '+x.oilModel:'')+(x.oilViscosity?' · '+x.oilViscosity:'')+
+           (x.intervalKm||x.intervalMonths?' · interwał '+x.intervalKm+' km / '+x.intervalMonths+' mies.':'')+
+           (x.note?' · '+x.note.slice(0,100):'');
+        if(flag(name,label,sameContent||duplicateCode?null:[describe(prior),describe(entry)],kind+'-'+formKey(carId)+'-'+formKey(entry.id))){
+          add(tokens,original,-1);add(tokens,token,1);
+          if(currentCode)add(codes,currentCode,-1);if(nextCode)add(codes,nextCode,1);
+          out[i]=entry;count.resolved++;
+        }
+        continue;
+      }
+      if(tokens.get(token)>0){count.duplicates++;continue;}
+      if(kind==='parts'&&partCode(entry)&&codes.get(partCode(entry))>0){
+        flag(name,'Ten sam numer części przy innym wpisie: '+entry.name);continue;
+      }
+      ids.set(entry.id,out.length);add(tokens,token,1);if(kind==='parts'&&partCode(entry))add(codes,partCode(entry),1);
+      out.push(entry);count[kind]++;
+    }
+    return out;
+  };
+  const cars=[...local.vehicles], incomingVins=new Map();
+  for(const v of backup.vehicles){const vin=makeVin(v);if(vin)incomingVins.set(vin,(incomingVins.get(vin)||0)+1);}
+  for(const from of backup.vehicles){
+    if(from.demo)continue;
+    const name=vehicleName(from),vin=makeVin(from),sameId=cars.findIndex(v=>v.id===from.id);
+    const matches=vin?cars.map((v,i)=>makeVin(v)===vin?i:-1).filter(i=>i>=0):[];
+    if((vin&&incomingVins.get(vin)>1)||matches.length>1||(sameId>=0&&(cars[sameId].demo||
+       (matches.length&&matches[0]!==sameId)||(vin&&makeVin(cars[sameId])&&vin!==makeVin(cars[sameId]))))){
+      flag(name,'Niejednoznaczny VIN lub ID; pojazd pominięto.');continue;
+    }
+    const idx=sameId>=0?sameId:matches.length?matches[0]:-1;
+    if(idx<0){cars.push(from);count.cars++;count.records+=from.records.length;count.parts+=from.shelf.length;count.readings+=(from.readings||[]).length;continue;}
+    const to=cars[idx];
+    if(fields.some(k=>(k==='vin'?normalizeVin(to.vin)!==normalizeVin(from.vin):(to[k]??'')!==(from[k]??'')))){
+      flag(name,'Różnią się dane auta lub terminy; pozostawiono bieżące.');
+    }
+    const readings=[...(to.readings||[])], pairs=new Set(readings.map(r=>r.date+'/'+r.mileage));
+    if(to.mileageDate)pairs.add(to.mileageDate+'/'+to.mileage);
+    for(const r of from.readings||[]){const pair=r.date+'/'+r.mileage;if(pairs.has(pair)){count.duplicates++;continue;}pairs.add(pair);readings.push(r);count.readings++;}
+    let next={...to,records:fuse(to.records,from.records,'records',name,to.id),shelf:fuse(to.shelf,from.shelf,'parts',name,to.id),readings};
+    if(from.mileageDate>to.mileageDate&&from.mileage>=to.mileage){next={...next,mileage:from.mileage,mileageDate:from.mileageDate};count.mileage++;}
+    else if(from.mileageDate&&((from.mileageDate===to.mileageDate&&from.mileage!==to.mileage)||(from.mileageDate>to.mileageDate&&from.mileage<to.mileage))){
+      flag(name,'Sprzeczny bieżący przebieg; pozostawiono obecny.');
+    }
+    cars[idx]=next;
+  }
+  return {next:unpack({...local,vehicles:cars,selectedId:local.selectedId??cars[0]?.id??null}),count,notes};
+}
+
+function previewBackup(backup){
+  const base=garage, plan=mergeBackup(base,backup), a=plan.count;
+  const summary='Do dodania: '+a.cars+' aut, '+a.records+' wpisów, '+a.parts+' części i '+a.readings+' odczytów. Nowszy przebieg: '+a.mileage+' aut. Pominięte duplikaty: '+a.duplicates+'. Konflikty: '+a.conflicts+'.';
+  const items=plan.notes.map(n=>'<li><strong>'+esc(n.name)+'</strong>: '+esc(n.label)+
+    (n.choice?selectField('mergeChoice'+n.key,'Zachowaj wersję',[
+       ['local','Tutaj: '+n.choice[0]],['backup','Z kopii: '+n.choice[1]]
+      ],'local',true):'')+'</li>').join('');
+  dialog('Podgląd scalenia kopii','<p>'+esc(summary)+'</p><p>Domyślnie zostają dane z tej przeglądarki. Auta bez VIN są kojarzone tylko po identyfikatorze z kopii. Przykładów nie importujemy.</p>'+
+    (items?'<ul class="merge-conflicts">'+items+'</ul>':'')+
+    (a.conflicts>plan.notes.length?'<p>Pozostałe konflikty pozostaną bez zmian.</p>':'')+
+    '<p><button class="button" type="button" id="restore-entire-copy">Zastąp cały garaż zamiast scalać</button></p>',data=>{
+      if(garage!==base){previewBackup(backup);return false;}
+      const selected=new Set(plan.notes.filter(n=>n.choice && dataText(data,'mergeChoice'+n.key)==='backup').map(n=>n.key));
+      const resolved=mergeBackup(base,backup,selected);
+      if(!['cars','records','parts','readings','mileage','resolved'].some(k=>resolved.count[k])){toast('Nie ma nowych danych do zapisania.');return true;}
+      filters={type:'all',query:''};
+      return save(resolved.next,'Scalono kopię. Pozostałe dane lokalne zachowano.');
+    },{submit:'Scal kopię'});
+  $('#restore-entire-copy').addEventListener('click',()=>confirmAction('Zastąpić cały garaż?',
+      'To usunie lokalne dane nieobecne w tej kopii. Najpierw możesz anulować i wyeksportować bieżący garaż.',
+      'Zastąp garaż',()=>{
+        if(garage!==base){previewBackup(backup);return false;}
+        filters={type:'all',query:''};return save(backup,'Przywrócono pełną kopię garażu.');
+      }));
+}
+
 $('#backup-file').addEventListener('change',async event => {
   const file = event.target.files[0];
   event.target.value = '';
@@ -1084,12 +1266,7 @@ $('#backup-file').addEventListener('change',async event => {
   try {
     if (file.size > 12 * 1024 * 1024) throw new Error('Zbyt duży plik.');
     const backup = unpack(JSON.parse((await file.text()).replace(/^\uFEFF/,'')));
-    confirmAction('Przywrócić kopię garażu?',
-      'Kopia zawiera ' + backup.vehicles.length + ' pojazd(y). Po zatwierdzeniu zastąpi obecne dane garażu w tej przeglądarce.',
-      'Przywróć kopię',() => {
-        filters = {type:'all',query:''};
-        return save(backup,'Przywrócono pełną kopię garażu.');
-      });
+    previewBackup(backup);
   } catch {
     toast('Nie można wczytać pliku. Wybierz pełną kopię JSON wyeksportowaną z Moje Auta.');
   }

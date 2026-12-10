@@ -15,7 +15,8 @@ MOJE AUTA — DZIENNIK SERWISOWY
    Możesz też wybrać „Uzupełnij ręcznie”. Zapisany pojazd pojawi się na
    liście u góry. „Najbliższe zadania” porównują terminy
    kalendarzowe z szacowanym czasem do osiągnięcia limitu km. Bez wystarczających
-   danych przyjmują 40 km dziennie.
+   danych przyjmują oznaczone założenie 40 km dziennie. Kokpit przypomni także
+   o aktualizacji licznika, jeśli odczyt ma ponad 30 dni.
 
    W Ustawieniach, w sekcji „Pojazdy w garażu”, edytujesz dowolne auto albo
    usuwasz je wraz z dziennikiem i półką. Własną nazwę, rocznik i VIN możesz
@@ -30,8 +31,8 @@ MOJE AUTA — DZIENNIK SERWISOWY
    2017–2018 oraz wybrane wzorce Mazdy 3 (BP), Mazdy 6, CX-3, CX-5, CX-9 i MX-5.
 
 4. Ustawienia → Eksportuj kopię zapisuje wszystkie auta, części, odczyty
-   i ustawienia w jednym pliku JSON. Import poprosi o potwierdzenie i zastąpi
-   dane garażu. W zakładce Koszty pobierzesz historię wybranego auta w CSV
+   i ustawienia w jednym pliku JSON. Import pokazuje podgląd scalenia i pomija duplikaty.
+   Pełne zastąpienie danych wymaga osobnego potwierdzenia. W zakładce Koszty pobierzesz historię wybranego auta w CSV
    lub JSON. Do przenoszenia całego garażu między urządzeniami użyj pełnej kopii.
 
 Na smartfonie aplikacja korzysta z dolnego paska nawigacji. Aby zainstalować ją
@@ -50,3 +51,7 @@ Aktualizacja istniejącej instalacji: uruchom Start.cmd z nowej paczki
 i odśwież aplikację pod tym samym adresem. Jeśli widzisz starszy interfejs,
 zaczekaj chwilę na aktualizację Service Workera i odśwież jeszcze raz.
 Dotychczasowe dane pozostają w tej samej przeglądarce i profilu.
+
+5. Kokpit → Dodaj serwis pozwala szybko zapisać przebieg, koszt i część z półki.
+   Dodaj terminy do kalendarza pobiera plik ICS z datami i dwoma alarmami.
+   Zaimportuj go i sprawdź przypomnienia. Dla butli podaj datę z dokumentu.
