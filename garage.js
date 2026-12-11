@@ -866,8 +866,85 @@ function removeVehicles(predicate) {
 
 function mileageForm(vehicle) {
   dialog('Aktualizuj licznik','<p>Aktualny przebieg: <strong>' + km(vehicle.mileage) + '</strong></p><div class="form-grid">' +
-    numericField('mileage','Nowy stan licznika [km]','',vehicle.mileage,9999999,'required') + '</div>',
-    data => saveVehicle(updateReading(vehicle,dataNumber(data,'mileage'),localDate()),'Zapisano stan licznika.'),{focus:'mileage'});
+    numericField('mileage','Nowy stan licznika [km]','',vehicle.mileage,9999999,'required inputmode="numeric"') + '</div>' +
+    '<section class="mileage-photo" aria-labelledby="mileage-photo-title">' +
+    '<h3 id="mileage-photo-title">Odczytaj ze zdjęcia</h3>' +
+    '<p class="form-note">Na postoju zrób z bliska zdjęcie przebiegu całkowitego (ODO), nie licznika dziennego (TRIP). Zdjęcie nie jest wysyłane ani zapisywane.</p>' +
+    '<div class="mileage-photo-actions"><button type="button" class="button" id="mileage-take-photo">Zrób zdjęcie</button>' +
+    '<button type="button" class="button" id="mileage-pick-photo">Wybierz zdjęcie</button></div>' +
+    '<input type="file" id="mileage-camera-file" accept="image/*" capture="environment" hidden>' +
+    '<input type="file" id="mileage-picture-file" accept="image/*" hidden>' +
+    '<img class="mileage-preview" alt="Podgląd zdjęcia licznika" hidden>' +
+    '<p class="form-note" id="mileage-photo-status" role="status" aria-live="polite"></p>' +
+    '<div class="mileage-photo-actions" id="mileage-photo-options"></div></section>',
+    data => {
+      const current=garage.vehicles.find(item=>item.id===vehicle.id);
+      if(!current)return false;
+      const reading=dataNumber(data,'mileage');
+      if(!Number.isSafeInteger(reading)||reading<current.mileage||reading>9999999){
+        requireText('mileage','Podaj przebieg nie mniejszy niż aktualnie zapisany.');return false;
+      }
+      return saveVehicle(updateReading(current,reading,localDate()),'Zapisano stan licznika.');
+    },{focus:'mileage',submit:'Zapisz przebieg'});
+  mountMileagePhoto(vehicle);
+}
+
+function mountMileagePhoto(vehicle){
+  const modal=$('#dialog'), form=modal.querySelector('form');
+  const field=form.elements.mileage, status=form.querySelector('#mileage-photo-status');
+  const options=form.querySelector('#mileage-photo-options'), preview=form.querySelector('.mileage-preview');
+  let session,previewUrl;
+  const revokePreview=()=>{if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=null;preview.removeAttribute('src');preview.hidden=true;};
+  modal.addEventListener('close',()=>{session?.abort();revokePreview();},{once:true});
+  field.addEventListener('input',()=>field.setCustomValidity(''));
+  const isCurrent=controller=>!controller.signal.aborted&&session===controller&&form.isConnected&&modal.open;
+  function apply(value){
+    const current=garage.vehicles.find(item=>item.id===vehicle.id);
+    if(!current||value<current.mileage){status.textContent='Odczyt jest niższy niż zapisany przebieg. Nie wstawiono go.';return;}
+    field.value=String(value);field.setCustomValidity('');options.replaceChildren();
+    status.textContent='Wpisano '+km(value)+'. Porównaj liczbę ze zdjęciem i wybierz „Zapisz przebieg”.';
+  }
+  async function read(file){
+    session?.abort();revokePreview();
+    const controller=new AbortController();session=controller;
+    options.replaceChildren();status.textContent='Wczytuję moduł odczytu zdjęcia…';
+    if(file?.size<=20*1024*1024&&/^image\/(jpeg|png|webp|avif|heic|heif)$/.test(file.type)){
+      previewUrl=URL.createObjectURL(file);preview.src=previewUrl;preview.hidden=false;
+    }
+    const before=field.value;
+    try{
+      const {recognizeOdometer}=await import('./odometer-ocr.mjs?v=photo-1');
+      if(!isCurrent(controller))return;
+      const reading=await recognizeOdometer(file,vehicle.mileage,{signal:controller.signal,onStatus:progress=>{
+        if(isCurrent(controller)&&Number.isFinite(progress))status.textContent='Odczytuję cyfry… '+progress+'%';
+      }});
+      if(!isCurrent(controller))return;
+      if(reading.miles){
+        status.textContent='Zdjęcie wskazuje mile. Przełącz licznik na km lub wpisz przeliczony przebieg ręcznie.';return;
+      }
+      if(!reading.candidates.length){
+        status.textContent=reading.below?'Odczyt jest niższy niż zapisany przebieg. Sprawdź, czy fotografujesz ODO, nie TRIP.'
+          :'Nie udało się odczytać przebiegu. Zrób bliższe zdjęcie samych cyfr ODO lub wpisz liczbę ręcznie.';
+        return;
+      }
+      if(reading.autoFill&&field.value===before){apply(reading.candidates[0]);return;}
+      status.textContent=reading.candidates.length>1?'Odczytano kilka liczb. Wybierz przebieg całkowity widoczny na zdjęciu.'
+        :'Sprawdź odczyt na zdjęciu i wybierz, czy wstawić go do pola.';
+      for(const value of reading.candidates.slice(0,8)){
+        const candidate=document.createElement('button');candidate.type='button';candidate.className='button';
+        candidate.textContent='Użyj '+km(value);candidate.addEventListener('click',()=>apply(value));
+        options.append(candidate);
+      }
+    }catch(error){
+      if(isCurrent(controller))status.textContent=error.message?.startsWith('Nie udało się')||error.message?.startsWith('Wybierz ')||error.message?.startsWith('Odczyt trwa')
+        ?error.message:'Nie udało się odczytać zdjęcia. Spróbuj ponownie albo wpisz przebieg ręcznie.';
+    }
+  }
+  for(const [buttonId,inputId] of [['mileage-take-photo','mileage-camera-file'],['mileage-pick-photo','mileage-picture-file']]){
+    const input=form.querySelector('#'+inputId);
+    form.querySelector('#'+buttonId).addEventListener('click',()=>input.click());
+    input.addEventListener('change',()=>{const file=input.files?.[0];input.value='';if(file)read(file);});
+  }
 }
 
 function recordFields(record) {

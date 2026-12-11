@@ -9,6 +9,7 @@ const files = new Map([
   ['/index.html', ['index.html','text/html']],
   ['/styles.css', ['styles.css','text/css']],
   ['/garage.js', ['garage.js','text/javascript']],
+  ['/odometer-ocr.mjs', ['odometer-ocr.mjs','text/javascript']],
   ['/sw.js', ['sw.js','text/javascript']],
   ['/manifest.webmanifest', ['manifest.webmanifest','application/manifest+json']],
   ['/icon-192.png', ['icon-192.png','image/png']],

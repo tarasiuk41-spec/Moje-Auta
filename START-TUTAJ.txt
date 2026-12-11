@@ -55,3 +55,7 @@ Dotychczasowe dane pozostają w tej samej przeglądarce i profilu.
 5. Kokpit → Dodaj serwis pozwala szybko zapisać przebieg, koszt i część z półki.
    Dodaj terminy do kalendarza pobiera plik ICS z datami i dwoma alarmami.
    Zaimportuj go i sprawdź przypomnienia. Dla butli podaj datę z dokumentu.
+
+6. Kokpit → Aktualizuj licznik → Zrob zdjecie / Wybierz zdjecie.
+   Porownaj odczyt ODO ze zdjeciem i wybierz Zapisz przebieg.
+   Zdjecie nie jest wysylane; do pobrania silnika OCR potrzebny jest internet.

@@ -15,5 +15,6 @@ Więcej informacji znajduje się w [instrukcji uruchomienia](START-TUTAJ.txt).
 ## Szybkie funkcje
 
 - **Kokpit → Dodaj serwis**: jeden formularz z datą, przebiegiem, kosztem i opcjonalną częścią z półki. Olej podpowiada parametry z ostatniego serwisu auta.
+- **Kokpit → Aktualizuj licznik → Zrób zdjęcie / Wybierz zdjęcie**: rozpoznawanie przebiegu ODO w przeglądarce; zdjęcie nie opuszcza urządzenia. Pierwsze uruchomienie odczytu pobiera silnik i model OCR. Odczyt trzeba sprawdzić i zapisać osobno. Tryb ręczny pozostaje dostępny.
 - **Kokpit → Dodaj terminy do kalendarza**: pobiera plik ICS z terminami badania, OC/AC oraz ważności butli z dokumentu. Po imporcie sprawdź alarmy 30 i 7 dni wcześniej. Zmiana daty w garażu nie aktualizuje kalendarza automatycznie.
 - **Ustawienia → Importuj kopię**: podgląd nowych danych i konfliktów. Do rozpoznania auta używany jest identyfikator z kopii lub jednoznaczny VIN. Przy konfliktach domyślnie pozostaje wersja lokalna.
