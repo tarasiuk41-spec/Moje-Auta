@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseOdometer} from '../odometer-ocr.mjs';
+import {parseOdometer} from '../garage-ocr.mjs';
 test('uses odometer rather than the trip reading, and accepts normal grouping',()=>{
   assert.deepEqual(parseOdometer('ODO 142 580 km\nTRIP A 221.8 km',142000),
     {candidates:[142580],miles:false,below:false,autoFill:true});

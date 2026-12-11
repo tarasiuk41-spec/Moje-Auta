@@ -213,7 +213,7 @@ let filters = {type:'all', query:''};
 let offlineReady = false;
 let installPrompt;
 let toastTimer;
-let dialogSubmit;
+let dialogSubmit,weeklyUI;
 
 function toast(message) {
   const element = $('#toast');
@@ -281,13 +281,60 @@ function empty(title, message, glyph, actions = '') {
   return '<div class="panel empty">' + pictogram(glyph,'accent') + '<h2>' + esc(title) + '</h2><p>' + esc(message) + '</p>' + actions + '</div>';
 }
 
-function dailyDistance(vehicle) {
-  const points = [...vehicle.records,...(vehicle.readings || [])].filter(record =>
-    record.mileage !== null && record.date < (vehicle.mileageDate || localDate()) && record.mileage < vehicle.mileage);
-  points.sort(sortRecords);
-  const baseline = points.find(record => dayDistance(record.date,vehicle.mileageDate || localDate()) >= 14);
-  if (!baseline || !vehicle.mileageDate) return {km:40,estimated:true};
-  return {km:Math.max(1,(vehicle.mileage - baseline.mileage) / dayDistance(baseline.date,vehicle.mileageDate)),estimated:false};
+const MILEAGE_STALE_DAYS = 30;
+const USAGE_HISTORY_DAYS = 90;
+
+function mileageUsage(vehicle,today=localDate()) {
+  const date = vehicle.mileageDate;
+  if (!validDate(date) || date > today) return {status:'insufficient',age:null};
+  const age = dayDistance(date,today);
+  if (age > MILEAGE_STALE_DAYS) return {status:'stale',age};
+  if (!Number.isSafeInteger(vehicle.mileage) || vehicle.mileage < 0) return {status:'insufficient',age};
+  const points = new Map();
+  for (const point of [...(vehicle.records || []),...(vehicle.readings || [])]) {
+    const {date:when,mileage} = point;
+    if (!validDate(when) || when >= date || !Number.isSafeInteger(mileage) || mileage < 0 ||
+        dayDistance(when,date) > USAGE_HISTORY_DAYS) continue;
+    points.set(when,Math.max(points.get(when) ?? mileage,mileage));
+  }
+  const movingRates = [];
+  let newerDate = date, newerMileage = vehicle.mileage, maxSpan = 0;
+  for (const [when, mileage] of [...points].sort((a,b) => b[0].localeCompare(a[0]))) {
+    const elapsed = dayDistance(when,newerDate), delta = newerMileage - mileage;
+    // Do not infer use across a counter reset or an implausible jump.
+    if (delta < 0 || delta / elapsed > 1000) break;
+    newerDate = when;
+    newerMileage = mileage;
+    const span = dayDistance(when,date), distance = vehicle.mileage - mileage;
+    if (span < 14 || distance < 20) continue;
+    movingRates.push(distance / span);
+    maxSpan = span;
+  }
+  if (!movingRates.length) return {status:'insufficient',age};
+  const sorted = movingRates.sort((a,b)=>a-b);
+  const mid = Math.floor(sorted.length / 2);
+  const km = sorted.length % 2 ? sorted[mid] : (sorted[mid-1] + sorted[mid]) / 2;
+  // Observed variation plus a margin, not a statistical confidence interval.
+  return {status:'measured',age,km,span:maxSpan,low:Math.min(km * .8,sorted[0]),high:Math.max(km * 1.2,sorted.at(-1))};
+}
+
+function mileageForecast(remaining,usage) {
+  if (remaining <= 0 || usage.status !== 'measured') return null;
+  const earliest = Math.max(0,Math.floor(remaining / usage.high - usage.age));
+  const latest = Math.max(0,Math.ceil(remaining / usage.low - usage.age));
+  const days = Math.max(0,remaining / usage.km - usage.age);
+  return {earliest,latest,days};
+}
+
+function forecastLabel(forecast) {
+  if (!forecast) return '';
+  const {earliest,latest} = forecast;
+  if (latest === 0) return 'Próg może być już osiągnięty: sprawdź licznik';
+  if (earliest >= 365) return 'Prognoza: ponad rok';
+  if (latest <= 7) return 'Prognoza: w ciągu tygodnia';
+  const low = Math.floor(earliest / 7), high = Math.ceil(latest / 7);
+  if (latest > 365) return low > 0 ? 'Prognoza: od ok. ' + low + ' tyg. do ponad roku' : 'Prognoza: duża rozbieżność, sprawdź licznik';
+  return low ? 'Prognoza: ok. ' + low + '–' + high + ' tyg.' : 'Prognoza: do ok. ' + high + ' tyg.';
 }
 
 function dateDeadline(date, today, interval = 0) {
@@ -296,34 +343,70 @@ function dateDeadline(date, today, interval = 0) {
 
 function deadlineColor(deadline) {
   if (!deadline) return '';
-  const {value,unit,interval} = deadline;
+  const {value,unit,interval,stale} = deadline;
+  if (stale && value > 0) return '';
   if (value <= 0 || (interval && value / interval <= .1) || (unit === 'days' && value <= 7)) return 'red';
   if ((interval && value / interval <= .3) || (unit === 'days' && value <= 30)) return 'yellow';
   return 'green';
 }
 
-const priority = (deadline, daily) => deadline.value / (deadline.unit === 'km' ? daily : 1);
+const priority = deadline => deadline.unit === 'days' ? deadline.value :
+  deadline.value <= 0 ? -1 : deadline.forecast?.days ?? Infinity;
 const deadlineStatus = deadline => !deadline ? 'Brak terminu' : deadline.value < 0 ? 'Po terminie' :
-  deadline.value === 0 ? 'Do wykonania' : ({green:'W terminie',yellow:'Zbliża się',red:'Pilne'})[deadlineColor(deadline)];
+  deadline.value === 0 ? 'Do wykonania' : deadline.stale ? 'Odczyt nieaktualny' : ({green:'W terminie',yellow:'Zbliża się',red:'Pilne'})[deadlineColor(deadline)];
 const deadlineValue = deadline => deadline ? amountLabel(deadline.value,deadline.unit) : '—';
 const deadlineDetail = deadline => deadline.value < 0 ? deadlineValue(deadline) + ' po terminie' :
   deadline.value === 0 ? 'Termin przypada teraz' : 'Pozostało ' + deadlineValue(deadline);
 
-function serviceDeadline(vehicle,type,today,daily) {
+function serviceDeadline(vehicle,type,today,usage) {
   const record = vehicle.records.filter(item => item.type === type).sort(sortRecords)[0];
   if (!record) return {limits:[], next:null, color:''};
   const targetDate = record.intervalMonths ? shiftMonths(record.date,record.intervalMonths) : '';
   const targetKm = nextMileage(record);
   const limits = [];
-  if (targetKm !== null) limits.push({value:targetKm - vehicle.mileage,unit:'km',target:targetKm,interval:record.intervalKm});
+  if (targetKm !== null && Number.isSafeInteger(vehicle.mileage) && validDate(vehicle.mileageDate) && vehicle.mileageDate <= today) {
+    const remaining = targetKm - vehicle.mileage;
+    limits.push({value:remaining,unit:'km',target:targetKm,interval:record.intervalKm,measuredAt:vehicle.mileageDate,
+      stale:usage.status === 'stale',forecast:mileageForecast(remaining,usage)});
+  }
   if (targetDate) limits.push(dateDeadline(targetDate,today,dayDistance(record.date,targetDate)));
   if (!limits.length) return {limits,next:null,color:'',hasRecord:true};
-  limits.sort((a,b) => priority(a,daily) - priority(b,daily));
-  const progress = Math.min(100,Math.max(0,...limits.map(limit => 100 * (1 - limit.value / limit.interval))));
+  limits.sort((a,b) => priority(a) - priority(b));
+  const visibleProgressLimits = limits.filter(limit => !limit.stale || limit.value <= 0);
+  const progress = visibleProgressLimits.length ? Math.min(100,Math.max(0,...visibleProgressLimits.map(limit => 100 * (1 - limit.value / limit.interval)))) : null;
   const colors = limits.map(deadlineColor);
-  return {limits,next:limits[0],color:colors.includes('red') ? 'red' : colors.includes('yellow') ? 'yellow' : 'green',progress};
+  return {limits,next:limits[0],color:colors.includes('red') ? 'red' : colors.includes('yellow') ? 'yellow' : colors.includes('green') ? 'green' : '',progress,hasRecord:true};
 }
 
+function vehicleTaskPlan(vehicle,today=localDate()) {
+  const usage = mileageUsage(vehicle,today);
+  const oil = serviceDeadline(vehicle,'oil',today,usage);
+  const lpg = serviceDeadline(vehicle,'lpg',today,usage);
+  const technical = dateDeadline(vehicle.technical,today);
+  const oc = dateDeadline(vehicle.oc,today);
+  const ac = dateDeadline(vehicle.ac,today);
+  const tank = vehicle.hasLpg ? dateDeadline(vehicle.tankDue,today) : null;
+  const insurance = [oc,ac].filter(Boolean).sort((a,b) => a.value - b.value)[0];
+  const tasks = [
+    {key:'oil',name:'Serwis olejowy',deadline:oil.next,limits:oil.limits,icon:'oil',action:'new-oil'},
+    ...(vehicle.hasLpg ? [{key:'lpg',name:'Serwis instalacji LPG',deadline:lpg.next,limits:lpg.limits,icon:'flame',action:'new-lpg'},
+      {key:'tank',name:'Ważność butli LPG',deadline:tank,icon:'flame',action:'edit-vehicle'}] : []),
+    {key:'technical',name:'Badanie techniczne',deadline:technical,icon:'calendar',action:'edit-vehicle'},
+    {key:'oc',name:'Koniec polisy OC',deadline:oc,icon:'shield',action:'edit-vehicle'},
+    {key:'ac',name:'Koniec polisy AC',deadline:ac,icon:'shield',action:'edit-vehicle'}
+  ].filter(task => task.deadline).map(task => ({...task,limits:task.limits || [task.deadline]}))
+    .sort((a,b) => priority(a.deadline) - priority(b.deadline));
+  return {usage,oil,lpg,technical,oc,ac,tank,insurance,tasks};
+}
+
+function serviceLimitText(limits) {
+  const date = limits.find(value => value.unit === 'days'), distance = limits.find(value => value.unit === 'km');
+  const distanceText = !distance ? '' : distance.value > 0 ?
+    'Pozostało ' + km(distance.value) + (distance.stale ? ' wg odczytu z ' + formattedDate(distance.measuredAt) : ' wg ostatniego odczytu') :
+    distance.value === 0 ? 'Ostatni odczyt osiągnął próg ' + km(distance.target) :
+      'Ostatni odczyt: ' + km(-distance.value) + ' powyżej progu';
+  return [date ? 'Termin: ' + formattedDate(date.date) : '',distanceText,forecastLabel(distance?.forecast)].filter(Boolean).join(' · ');
+}
 
 function miniProgress(progress,color,label) {
   return '<div class="progress" role="progressbar" aria-label="' + esc(label) +
@@ -342,12 +425,10 @@ function tile(title,glyph,tint,next,detail,extra = '',progress = '',statusColor 
 
 function serviceTile(type,service,extra) {
   const info = TYPES[type];
-  const second = service.limits[1];
-  const target = service.next?.date ? formattedDate(service.next.date) : service.next ? 'Przy ' + km(service.next.target) : '';
-  const detail = second ? (second.value < 0 ? deadlineDetail(second) : 'lub ' + deadlineValue(second)) :
-    target || (service.hasRecord ? 'Uzupełnij dane ostatniego serwisu' : 'Dodaj pierwszy wpis w dzienniku');
+  const detail = serviceLimitText(service.limits) || (service.hasRecord ?
+    'Uzupełnij odczyt licznika lub datę i interwał ostatniego serwisu' : 'Dodaj pierwszy wpis w dzienniku');
   return tile(info.name,info.icon,info.color,service.next,detail,extra,
-    service.next ? miniProgress(service.progress,service.color,'Wykorzystany interwał: ' + info.name) : '',service.color);
+    service.next && service.progress !== null ? miniProgress(service.progress,service.color,'Wykorzystany interwał: ' + info.name) : '',service.color);
 }
 
 function gaugeArt() {
@@ -367,24 +448,11 @@ function gaugeArt() {
 
 function dashboard(vehicle) {
   const today = localDate();
-  const rate = dailyDistance(vehicle);
-  const staleMileage = !vehicle.mileageDate || dayDistance(vehicle.mileageDate,today)>30 || vehicle.mileageDate>today;
-  const daily = staleMileage ? 40 : rate.km;
-  const oil = serviceDeadline(vehicle,'oil',today,daily);
-  const lpg = serviceDeadline(vehicle,'lpg',today,daily);
-  const technical = dateDeadline(vehicle.technical,today);
-  const oc = dateDeadline(vehicle.oc,today);
-  const ac = dateDeadline(vehicle.ac,today);
-  const tank = vehicle.hasLpg ? dateDeadline(vehicle.tankDue,today) : null;
-  const insurance = [oc,ac].filter(Boolean).sort((a,b) => a.value - b.value)[0];
-  const tasks = [
-    {name:'Serwis olejowy',deadline:oil.next,icon:'oil',action:'new-oil'},
-    ...(vehicle.hasLpg ? [{name:'Serwis instalacji LPG',deadline:lpg.next,icon:'flame',action:'new-lpg'},
-      {key:'tank',name:'Ważność butli LPG',deadline:tank,icon:'flame',action:'edit-vehicle'}] : []),
-    {key:'technical',name:'Badanie techniczne',deadline:technical,icon:'calendar',action:'edit-vehicle'},
-    {key:'oc',name:'Koniec polisy OC',deadline:oc,icon:'shield',action:'edit-vehicle'},
-    {key:'ac',name:'Koniec polisy AC',deadline:ac,icon:'shield',action:'edit-vehicle'}
-  ].filter(task => task.deadline).sort((a,b) => priority(a.deadline,daily) - priority(b.deadline,daily));
+  const {usage,oil,lpg,technical,oc,ac,tank,insurance,tasks} = vehicleTaskPlan(vehicle,today);
+  const forecastSummary = usage.status === 'measured' ?
+    'Tempo jazdy: ok. ' + number.format(Math.round(usage.km * 7)) + ' km/tydz. wg odczytów z ' + daysLabel(usage.span) + '.' :
+    usage.status === 'stale' ? 'Odczyt ma ponad 30 dni. Zaktualizuj przebieg, aby wróciła prognoza kilometrowa.' :
+    'Bez prognozy kilometrowej: potrzeba co najmniej dwóch wiarygodnych odczytów w odstępie 14 dni.';
   const description = [vehicle.nickname,vehicleModel(vehicle),vehicle.year,vehicle.registration].filter(Boolean).join(' · ');
   const tankText = 'Butla: ' + (tank ? formattedDate(tank.date) : 'wpisz ważność z dokumentu');
   const dated=calendarEvents(vehicle,today);
@@ -393,20 +461,20 @@ function dashboard(vehicle) {
   const headingActions = (vehicle.demo ? badge('Dane przykładowe','accent') : '') + button('Edytuj auto','edit-vehicle','edit') + (dated.length ? button('Dodaj terminy do kalendarza','export-calendar','calendar') : '');
   return heading('Kokpit',description,headingActions,isMazda3 ? 'kokpit-mazda.png' : undefined) +
     '<section class="hero" aria-label="Aktualny przebieg">' + gaugeArt() + '<div class="hero-copy"><div class="hero-label">' + icon('gauge') +
-    ' Aktualny przebieg</div><div class="hero-number"><strong>' + number.format(vehicle.mileage) +
+    ' Ostatni zapisany przebieg</div><div class="hero-number"><strong>' + number.format(vehicle.mileage) +
     '</strong><span>km</span></div><p>' + (vehicle.mileageDate ? 'Ostatnia aktualizacja: ' + formattedDate(vehicle.mileageDate) : 'Dodaj odczyt licznika') +
-    '</p>' + (staleMileage ? '<p><strong>Zaktualizuj przebieg.</strong> Terminy kilometrowe są orientacyjne przy odczycie starszym niż 30 dni.</p>' : '') + '</div><div class="hero-actions">' + button('Dodaj serwis','quick-service','plus','primary') + button('Aktualizuj licznik','mileage','gauge') + '</div></section>' +
+    '</p>' + '<p>' + esc(forecastSummary) + '</p>' + '</div><div class="hero-actions">' + button('Dodaj serwis','quick-service','plus','primary') + button('Aktualizuj licznik','mileage','gauge') + '</div></section>' +
     section('Terminy i przeglądy') + '<div class="tiles">' + serviceTile('oil',oil,'') +
     (vehicle.hasLpg ? serviceTile('lpg',lpg,tankText) : tile('Instalacja LPG','flame','blue',null,'Włącz LPG w danych auta')) +
     tile('Badanie techniczne','calendar','yellow',technical,technical ? formattedDate(technical.date) : 'Ustaw datę w danych auta') +
     tile('Ubezpieczenie OC/AC','shield','green',insurance,insuranceText || 'Ustaw daty w danych auta') + '</div>' +
-    section('Najbliższe zadania',(staleMileage || rate.estimated ? 'Do sortowania przyjęto orientacyjnie ' : 'Na podstawie odczytów: ok. ') + number.format(Math.round(daily)) + ' km dziennie') +
+    section('Najbliższe zadania','Daty i progi są zapisane; prognoza zależy od tempa jazdy.') +
     (tasks.length ? '<ul class="panel task-list">' + tasks.map(task => {
       const {deadline} = task;
       const color = deadlineColor(deadline);
       return '<li>' + pictogram(task.icon,color,'task-icon') + '<span class="task-name"><strong>' + task.name +
-        '</strong><small>' + (deadline.date ? formattedDate(deadline.date) : 'Przy ' + km(deadline.target)) + '</small></span>' +
-        badge(deadlineDetail(deadline),color) + button((task.action === 'edit-vehicle' ? 'Edytuj termin: ' : 'Dodaj wpis: ') + task.name,task.action,
+        '</strong><small>' + esc(serviceLimitText(task.limits)) + '</small></span>' +
+        badge(deadline.stale && deadline.value > 0 ? 'Odczyt nieaktualny' : deadlineDetail(deadline),color) + button((task.action === 'edit-vehicle' ? 'Edytuj termin: ' : 'Dodaj wpis: ') + task.name,task.action,
           task.action === 'edit-vehicle' ? 'edit' : 'plus','icon-button') +
          (dated.some(item=>item.key===task.key) ? button('Dodaj do kalendarza','export-calendar','calendar','icon-button',task.key,'Dodaj do kalendarza: '+task.name) : '') + '</li>';
     }).join('') + '</ul>' : empty('Brak zaplanowanych zadań','Ustaw daty w danych auta lub dodaj wpis serwisowy z interwałem.','calendar'));
@@ -594,6 +662,7 @@ function render() {
       heading(PAGES.find(item => item[0] === page)[1],'Moje Auta') + empty('Dodaj pierwsze auto',
         'Wybierz markę i model, aby zacząć śledzić przebieg, serwis i koszty.','car',button('Dodaj auto','add-vehicle','plus','primary')));
   if (page === 'dziennik') journalResults();
+  weeklyUI?.afterRender($('#main'),page);
 }
 
 const PLACEHOLDER = {year:0,nickname:'',make:'',model:'',engine:'',vin:'',registration:'',mileage:0,mileageDate:'',technical:'',
@@ -913,7 +982,7 @@ function mountMileagePhoto(vehicle){
     }
     const before=field.value;
     try{
-      const {recognizeOdometer}=await import('./odometer-ocr.mjs?v=photo-1');
+      const {recognizeOdometer}=await import('./garage-ocr.mjs?v=photo-1');
       if(!isCurrent(controller))return;
       const reading=await recognizeOdometer(file,vehicle.mileage,{signal:controller.signal,onStatus:progress=>{
         if(isCurrent(controller)&&Number.isFinite(progress))status.textContent='Odczytuję cyfry… '+progress+'%';
@@ -972,6 +1041,78 @@ function quickDefaults(vehicle,type) {
     intervalKm:previous.intervalKm,intervalMonths:previous.intervalMonths} : d;
 }
 
+function invoicePhotoControls(){
+  return '<section class="wide panel" aria-label="Zdjęcie faktury"><h3>Uzupełnij ze zdjęcia faktury</h3>' +
+    '<p class="form-note">Sprawdź podpowiedzi przed zapisaniem serwisu. Zdjęcie i rozpoznany tekst nie są wysyłane ani zapisywane. Pierwsze uruchomienie odczytu może wymagać internetu.</p>' +
+    '<div class="row-actions"><button type="button" class="button" id="invoice-camera">Zrób zdjęcie</button>' +
+    '<button type="button" class="button" id="invoice-pick">Wybierz zdjęcie</button></div>' +
+    '<input id="invoice-camera-file" type="file" accept="image/*" capture="environment" hidden>' +
+    '<input id="invoice-picture-file" type="file" accept="image/*" hidden>' +
+    '<p class="form-note" id="invoice-status" role="status" aria-live="polite"></p>' +
+    '<div class="row-actions" id="invoice-candidates"></div></section>';
+}
+
+function mountInvoicePhoto(){
+  const modal=$('#dialog'), form=modal.querySelector('form');
+  const status=form.querySelector('#invoice-status'), options=form.querySelector('#invoice-candidates');
+  const dirty=new Set();
+  const defaults={date:form.elements.date.value,cost:form.elements.cost.value,title:''};
+  let session;
+  const isCurrent=c=>session===c&&!c.signal.aborted&&form.isConnected&&modal.open;
+  const track=event=>{
+    const field=event.target;
+    if(['date','cost','title'].includes(field.name))dirty.add(field.name);
+    if(field.name==='quickPart'&&field.value)dirty.add('title');
+  };
+  form.addEventListener('input',track);
+  form.addEventListener('change',track);
+  modal.addEventListener('close',()=>session?.abort(),{once:true});
+  async function read(file){
+    session?.abort();
+    const c=new AbortController();session=c;
+    options.replaceChildren();status.textContent='Wczytuję moduł odczytu faktury…';
+    const applied=new Map();
+    function candidate(key,value,label){
+      const button=document.createElement('button');button.type='button';button.className='button';button.textContent=label;
+      button.addEventListener('click',()=>{
+        if(!isCurrent(c))return;
+        const field=form.elements[key];
+        if(!field){status.textContent='To pole jest dostępne w typie wpisu „Naprawy i części”.';return;}
+        if(dirty.has(key)||(field.value!==defaults[key]&&field.value!==applied.get(key))){
+          status.textContent='Zachowano ręcznie wpisaną wartość. Możesz poprawić ją bezpośrednio w formularzu.';return;
+        }
+        field.value=value;field.setCustomValidity('');applied.set(key,value);
+        status.textContent='Wstawiono podpowiedź do formularza. Sprawdź ją przed zapisaniem serwisu.';
+      });
+      options.append(button);
+    }
+    try{
+      const {recognizeInvoice}=await import('./garage-ocr.mjs?v=photo-1');
+      if(!isCurrent(c))return;
+      const result=await recognizeInvoice(file,{signal:c.signal,onStatus:p=>{
+        if(isCurrent(c)&&Number.isFinite(p))status.textContent='Odczytuję fakturę… '+p+'%';
+      }});
+      if(!isCurrent(c))return;
+      for(const row of result.dates.slice(0,5))candidate('date',row.value,row.label+': '+formattedDate(row.value));
+      for(const row of result.amounts.slice(0,5))candidate('cost',(row.value/100).toFixed(2).replace('.',','),row.label+': '+money(row.value));
+      for(const title of result.titles.slice(0,6))candidate('title',title,'Nazwa: '+title);
+      if(!options.childElementCount)
+        status.textContent=result.foreignOnly?'Nie sugeruję kosztu z faktury w walucie obcej. Wpisz pozostałe dane ręcznie.'
+          :'Nie znalazłem jednoznacznych pól. Spróbuj wyraźniejszego zdjęcia albo wpisz dane ręcznie.';
+      else status.textContent=(result.confidence<55?'Odczyt może zawierać błędy. ':'')+
+        (result.foreignOnly?'Nie sugeruję kosztu w walucie obcej. ':'')+'Porównaj podpowiedzi z fakturą i wybierz, które wstawić.';
+    }catch(error){
+      if(isCurrent(c))status.textContent=/^(?:Nie udało się|Wybierz |Odczyt trwa)/.test(error.message??'')
+        ?error.message:'Nie udało się odczytać faktury. Spróbuj ponownie albo wpisz dane ręcznie.';
+    }
+  }
+  for(const [buttonId,inputId] of [['invoice-camera','invoice-camera-file'],['invoice-pick','invoice-picture-file']]){
+    const input=form.querySelector('#'+inputId);
+    form.querySelector('#'+buttonId).addEventListener('click',()=>input.click());
+    input.addEventListener('change',()=>{const file=input.files[0];input.value='';if(file)read(file);});
+  }
+}
+
 function recordForm(vehicle,{record=null,type='repair',part=null,quick=false} = {}) {
   const initial = record || {...(quick ? quickDefaults(vehicle,type) : serviceDefaults(type)),mileage:vehicle.mileage,title:part?.name || '',code:part?.code || '',category:part?.category || ''};
   const stocked = vehicle.shelf.filter(item => item.quantity>0);
@@ -985,7 +1126,7 @@ function recordForm(vehicle,{record=null,type='repair',part=null,quick=false} = 
   dialog(record ? 'Edytuj wpis' : part ? 'Zapisz montaż części' : quick ? 'Dodaj serwis' : 'Dodaj wpis serwisowy','<div class="form-grid">' +
     (record ? '<p class="form-note">' + esc(TYPES[initial.type].name) + '</p>' : selectField('type','Typ wpisu',types,initial.type,true)) +
     dateField('date','Data wykonania',initial.date,'required') + numericField('mileage','Przebieg [km]',initial.mileage,0,9999999) +
-    inlinePart + serviceFields + mountFields + costField(record && initial.cost !== null ? (initial.cost / 100).toFixed(2).replace('.',',') : '') +
+    (quick ? invoicePhotoControls() : '') + inlinePart + serviceFields + mountFields + costField(record && initial.cost !== null ? (initial.cost / 100).toFixed(2).replace('.',',') : '') +
     multiField('note','Notatka (opcjonalnie)',initial.note) +
     (record?.parts.length ? '<p class="form-note">Z półki: ' + esc(record.parts.map(partLabel).join(', ')) + '</p>' : '') + '</div>',data => {
     const kind = record?.type || dataText(data,'type');
@@ -1014,6 +1155,7 @@ function recordForm(vehicle,{record=null,type='repair',part=null,quick=false} = 
   },{focus:record?.type === 'repair' ? 'title' : record ? 'date' : 'type',remove:record ? () => confirmAction('Usunąć wpis?',
     record.parts.length ? 'Wpis zniknie z dziennika. Ilość części można zmienić w zakładce Moja półka.' : 'Wpis zostanie usunięty z dziennika auta.',
     'Usuń wpis',() => saveVehicle({...vehicle,records:vehicle.records.filter(item => item.id !== record.id)},'Usunięto wpis.')) : null});
+  if(quick)mountInvoicePhoto();
   const partPicker=$('#dialog [name=quickPart]');
   partPicker?.addEventListener('change',event=>{
     const item=stocked.find(x=>x.id===event.target.value);
@@ -1374,6 +1516,11 @@ window.addEventListener('appinstalled',() => {
 for (const element of document.querySelectorAll('[data-icon]')) element.innerHTML = icon(element.dataset.icon);
 render();
 navigate(location.hash.slice(1));
+import('./weekly-client.mjs?v=weekly-1').then(({createWeeklyUI})=>{
+  weeklyUI=createWeeklyUI({getVehicles:()=>garage.vehicles,taskFor:vehicleTaskPlan,carName:vehicleName,
+    download,formatDate:formattedDate,formatLimit:deadlineDetail});
+  weeklyUI.afterRender($('#main'),page);
+}).catch(()=>{});
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   const showReady = () => {

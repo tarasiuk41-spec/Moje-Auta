@@ -59,3 +59,7 @@ Dotychczasowe dane pozostają w tej samej przeglądarce i profilu.
 6. Kokpit → Aktualizuj licznik → Zrob zdjecie / Wybierz zdjecie.
    Porownaj odczyt ODO ze zdjeciem i wybierz Zapisz przebieg.
    Zdjecie nie jest wysylane; do pobrania silnika OCR potrzebny jest internet.
+7. Kokpit -> Dodaj serwis -> Uzupelnij ze zdjecia faktury.
+   Sprawdz i wybierz odczytane pola przed zapisaniem.
+8. W wersji lokalnej: Ustawienia -> Sprawy tygodnia -> Pobierz plik kalendarza.
+   Powiadomienia systemowe wymagaja wersji online. Odczyt zdjec jest lokalny.

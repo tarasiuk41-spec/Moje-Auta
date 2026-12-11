@@ -227,3 +227,10 @@ dialog::backdrop{background:#02061791}
 .mileage-photo-actions:empty,#mileage-photo-status:empty{display:none}
 .mileage-preview{display:block;width:100%;max-height:160px;object-fit:contain;background:var(--surface);border-radius:8px}
 .mileage-preview[hidden]{display:none}
+
+.weekly-panel{margin-top:16px;padding:16px}
+.weekly-panel h2{margin:0 0 7px;font-size:19px}
+.weekly-panel p{margin:6px 0 9px}
+.weekly-list{line-height:1.55;margin:6px 0 12px;padding-inline-start:20px}
+.weekly-list:empty{display:none}
+.weekly-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
