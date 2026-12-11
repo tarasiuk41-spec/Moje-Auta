@@ -1,6 +1,6 @@
-const CACHE = 'moje-auta-v13';
+const CACHE = 'moje-auta-v14';
 const ROOT = new URL('./', self.location.href);
-const FILES = ['./', './index.html', './styles.css', './garage.js', './odometer-ocr.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
+const FILES = ['./', './index.html', './garage-styles.css', './garage-app.js', './odometer-ocr.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './kokpit-samochod.png', './kokpit-mazda.png'];
 
 self.addEventListener('install', event => {
