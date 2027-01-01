@@ -10,12 +10,14 @@ import {fileURLToPath} from 'node:url';
 const require=createRequire(import.meta.url), {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const root=fileURLToPath(new URL('../',import.meta.url));
 const base='/Moje-Auta/';
+const currentCache=(await readFile(path.join(root,'sw.js'),'utf8')).match(/const CACHE = '([^']+)'/)[1];
+assert.notEqual(currentCache,'moje-auta-v15');
 const files=new Set(['index.html','garage-main.js','garage-ui.css','garage-ocr.mjs','weekly-client.mjs','weekly-check.mjs','manifest.webmanifest','sw.js','icon-192.png','icon-512.png','kokpit-samochod.png','kokpit-mazda.png']);
 let old=true;
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost'),file=url.pathname===base?'index.html':url.pathname.slice(base.length);
  if(!url.pathname.startsWith(base)||!files.has(file)){res.writeHead(404).end();return;}
- try{const data=old?execFileSync('git',['show','12576ef:'+file],{cwd:root,maxBuffer:40*1024*1024}):await readFile(path.join(root,file));
+ try{const data=old?execFileSync('git',['show','12576eff893ccd46cc69aa23baa2a110d002d3fb:'+file],{cwd:root,maxBuffer:40*1024*1024}):await readFile(path.join(root,file));
  res.writeHead(200,{'Cache-Control':'no-cache','Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.png')?'image/png':file.endsWith('.css')?'text/css; charset=utf-8':file.endsWith('.webmanifest')?'application/manifest+json':'text/javascript; charset=utf-8'});res.end(data);}
  catch(e){res.writeHead(500).end();}
 });
@@ -27,6 +29,7 @@ const fixture={version:1,theme:'light',selectedId:'test-car',vehicles:[{id:'test
 try{
  for(const width of [320,390,1280]){
   old=true;const context=await browser.newContext({viewport:{width,height:800},isMobile:width<600,hasTouch:width<600});
+  await context.route('**/*',route=>new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
   await context.addInitScript(({key,fixture})=>{if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify(fixture));},{key,fixture});
   const p=await context.newPage(),errors=[];p.on('pageerror',e=>errors.push(e.message));
   await p.goto(url);await p.waitForFunction(()=>navigator.serviceWorker.controller!==null);
@@ -35,7 +38,7 @@ try{
   old=false;await p.reload();
   await p.waitForFunction(()=>!!document.querySelector('#side-nav a[href="#tankowania"]'));
   await p.evaluate(async()=>{const r=await navigator.serviceWorker.getRegistration();await r.update();});
-  await p.waitForFunction(async()=>{const keys=await caches.keys();return keys.includes('moje-auta-v16')&&!keys.includes('moje-auta-v15')});
+  await p.waitForFunction(async cache=>{const keys=await caches.keys();return keys.includes(cache)&&!keys.includes('moje-auta-v15')},currentCache);
   assert.deepEqual(await p.evaluate(k=>JSON.parse(localStorage.getItem(k)),key),fixture);
   await p.locator(width<600?'#mobile-nav a[href="#tankowania"]':'#side-nav a[href="#tankowania"]').click();
   await p.getByRole('heading',{name:'Tankowania',exact:true}).waitFor();
