@@ -1,6 +1,7 @@
 'use strict';
 
 const STORAGE_KEY = 'moje-auta:garage:v1';
+const BACKUP_STATE_KEY = STORAGE_KEY + ':backup-status';
 const TYPES = {
   oil: {name:'Serwis olejowy', icon:'oil', color:'green'},
   lpg: {name:'Serwis LPG', icon:'flame', color:'blue'},
@@ -204,6 +205,75 @@ function unpack(value) {
     throw new Error('Plik nie zawiera prawidłowej kopii zapasowej Moje Auta.');
   }
   return {version:1, theme:value.theme, selectedId:value.selectedId, vehicles:value.vehicles};
+}
+
+// Only backup dates and local SHA-256 fingerprints are stored, never another copy of the garage.
+function parseBackupFile(text) {
+  const snapshot = unpack(JSON.parse(text.replace(/^\uFEFF/,'')));
+  const restored = unpack(JSON.parse(JSON.stringify(snapshot)));
+  if (JSON.stringify(restored) !== JSON.stringify(snapshot)) throw new Error('Błąd odtworzenia.');
+  return restored;
+}
+const backupCounts = snapshot => snapshot.vehicles.reduce((n,v) => ({
+  vehicles:n.vehicles+1, records:n.records+v.records.length, parts:n.parts+v.shelf.length,
+  refuels:n.refuels+(v.refuels||[]).length, readings:n.readings+(v.readings||[]).length
+}),{vehicles:0,records:0,parts:0,refuels:0,readings:0});
+async function backupFingerprint(snapshot) {
+  if (!globalThis.crypto?.subtle) return null;
+  try {
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(unpack(snapshot))));
+    return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+  } catch {return null;}
+}
+function readBackupState(){
+  try{
+    const value=JSON.parse(localStorage.getItem(BACKUP_STATE_KEY)||'{}');
+    const valid=x=>x&&Number.isFinite(x.time)&&x.time>0&&x.time<=Date.now()&&typeof x.sha==='string'&&/^[a-f0-9]{64}$/.test(x.sha);
+    return {exported:valid(value?.exported)?value.exported:null,verified:valid(value?.verified)?value.verified:null};
+  }catch{return {exported:null,verified:null};}
+}
+async function rememberBackup(kind,snapshot,time=Date.now()){
+  const sha=await backupFingerprint(snapshot);
+  if(!sha)return false;
+  try{
+    const state=readBackupState();
+    if(!state[kind]||state[kind].time<=time)
+      localStorage.setItem(BACKUP_STATE_KEY,JSON.stringify({...state,[kind]:{time,sha}}));
+    return true;
+  }catch{return false;}
+}
+const backupTime = time=>new Date(time).toLocaleString('pl-PL',{dateStyle:'short',timeStyle:'short'});
+async function updateBackupStatus(){
+  const target=$('#backup-status'), reminder=$('#backup-reminder'), snapshot=garage;
+  if(!target&&!reminder)return;
+  const sha=await backupFingerprint(snapshot), state=readBackupState();
+  if(snapshot!==garage || (target && !target.isConnected) || (reminder && !reminder.isConnected))return;
+  const same=sha&&state.verified?.sha===sha;
+  const fresh=same&&Date.now()-state.verified.time<7*86400000;
+  if(target){
+    const exported=state.exported?'Ostatni przygotowany eksport: '+backupTime(state.exported.time)+'.':'Brak odnotowanego eksportu.';
+    const verified=state.verified?'Ostatni sprawdzony plik: '+backupTime(state.verified.time)+'.':'Brak sprawdzonego pliku.';
+    const status=bootError?'Najpierw przywróć poprawne dane.':!sha?'Nie można porównać kopii z bieżącymi danymi.':
+      same?(fresh?'Kopia sprawdzona, zgodna z bieżącymi danymi.':'Kopia zgodna, ale ma ponad 7 dni.'):
+      state.verified?'Kopia nie odpowiada bieżącym danym. Przygotuj i sprawdź nową.':
+      sha===state.exported?.sha?'Eksport przygotowany. Wskaż zapisany plik, aby sprawdzić kopię.':'Przygotuj i sprawdź kopię aktualnych danych.';
+    target.textContent=exported+' '+verified+' '+status;
+  }
+  if(reminder){
+    reminder.hidden=!(snapshot.vehicles.some(v=>!v.demo)&&!fresh);
+    reminder.querySelector('p').textContent=bootError?'Sprawdź istniejącą kopię danych.':same?'Od sprawdzenia kopii minął tydzień.':'Zabezpiecz bieżące dane: wyeksportuj kopię i sprawdź zapisany plik.';
+  }
+}
+function exportGarageBackup(){
+  if(bootError){toast('Najpierw przywróć poprawne dane. Nie eksportowano pustego garażu.');return;}
+  const snapshot=unpack(garage), time=Date.now();
+  // Synchronous download from click avoids losing the mobile browser gesture.
+  try{exportJson(snapshot,'moje-auta-kopia-'+localDate());}
+  catch{toast('Nie udało się przygotować eksportu.');return;}
+  rememberBackup('exported',snapshot,time).then(ok=>{
+    updateBackupStatus();
+    toast(ok?'Eksport przygotowany. Zachowaj plik i wybierz Sprawdź kopię.':'Eksport przygotowany. Nie udało się zapisać stanu kopii.');
+  });
 }
 
 let garage;
@@ -694,8 +764,8 @@ function settings() {
     offlineReady ? 'Aplikacja jest gotowa do pracy offline na tym urządzeniu.' :
     'Poczekaj na zapisanie plików aplikacji w pamięci przeglądarki.';
   return heading('Ustawienia','Garaż, kopia zapasowa i wygląd') + vehicleManager() + '<div class="settings-grid settings-options">' +
-    '<section class="panel"><h2>Kopia zapasowa</h2><p>Plik JSON zawiera auta, odczyty, wpisy, stan półek i ustawienia. Po wybraniu pliku zobaczysz podgląd scalenia. Cały garaż zastąpisz tylko po osobnym potwierdzeniu.</p>' +
-    '<div class="row-actions">' + button('Eksportuj kopię','export-backup','download','primary') + button('Importuj kopię','import-backup','upload') + '</div></section>' +
+    '<section class="panel"><h2>Kopia zapasowa</h2><p>Plik JSON zawiera auta, odczyty, wpisy, tankowania, stan półek i ustawienia. Zachowaj go poza aplikacją, np. w bezpiecznym folderze na telefonie lub komputerze.</p><p id="backup-status" role="status">Sprawdzam stan kopii…</p><p>Test odtworzenia w pamięci nie zmienia garażu ani nie wysyła danych. Import pokazuje podgląd scalenia; cały garaż zastąpisz tylko po osobnym potwierdzeniu.</p>' +
+    '<div class="row-actions">' + button('Eksportuj kopię','export-backup','download','primary') + button('Sprawdź kopię','verify-backup','check') + button('Importuj kopię','import-backup','upload') + '</div></section>' +
     '<section class="panel"><h2>Instalacja i tryb offline</h2><p>' + localMessage + '</p>' +
     (installPrompt ? button('Zainstaluj aplikację','install','download') :
       '<p>Opcji instalacji szukaj w menu przeglądarki. Na iPhonie użyj w Safari opcji „Dodaj do ekranu początkowego”.</p>') + '</section>' +
@@ -729,6 +799,10 @@ function render() {
     (page === 'ustawienia' ? settings() : vehicle ? views[page](vehicle) :
       heading(PAGES.find(item => item[0] === page)[1],'Moje Auta') + empty('Dodaj pierwsze auto',
         'Wybierz markę i model, aby zacząć śledzić przebieg, serwis i koszty.','car',button('Dodaj auto','add-vehicle','plus','primary')));
+  if (page === 'kokpit') $('#main .page-heading').insertAdjacentHTML('afterend',
+    '<section class="panel" id="backup-reminder" hidden><h2>Kopia danych</h2><p></p><div class="row-actions">'+
+    button('Eksportuj kopię','export-backup','download','primary')+button('Sprawdź kopię','verify-backup','check')+'</div></section>');
+  updateBackupStatus();
   if (page === 'dziennik') journalResults();
   weeklyUI?.afterRender($('#main'),page);
 }
@@ -1435,7 +1509,8 @@ const actions = {
   'export-csv':vehicle => exportCsv(vehicle),
   'export-calendar':exportCalendar,
   'export-history':vehicle => exportJson({version:1,exportedAt:new Date().toISOString(),vehicle},historyName(vehicle)),
-  'export-backup':() => exportJson(garage,'moje-auta-kopia-' + localDate()),
+  'export-backup':exportGarageBackup,
+  'verify-backup':() => $('#backup-verify-file').click(),
   'import-backup':() => $('#backup-file').click(),
   'delete-demo':() => confirmAction('Usunąć przykładowe dane?','Przykładowe auto wraz z jego wpisami i częściami zniknie z garażu.',
     'Usuń dane demo',() => removeVehicles(vehicle => vehicle.demo)),
@@ -1590,10 +1665,27 @@ $('#backup-file').addEventListener('change',async event => {
   if (!file) return;
   try {
     if (file.size > 12 * 1024 * 1024) throw new Error('Zbyt duży plik.');
-    const backup = unpack(JSON.parse((await file.text()).replace(/^\uFEFF/,'')));
+    const backup = parseBackupFile(await file.text());
     previewBackup(backup);
   } catch {
     toast('Nie można wczytać pliku. Wybierz pełną kopię JSON wyeksportowaną z Moje Auta.');
+  }
+});
+$('#backup-verify-file').addEventListener('change',async event=>{
+  const file=event.target.files[0];event.target.value='';
+  if(!file)return;
+  try{
+    if(file.size>12*1024*1024)throw new Error('Zbyt duży plik.');
+    const restored=parseBackupFile(await file.text()), counts=backupCounts(restored);
+    const ok=await rememberBackup('verified',restored);
+    updateBackupStatus();
+    dialog('Test odtworzenia kopii',
+      '<p><strong>Kopia poprawna. Test odtworzenia w pamięci zakończony pomyślnie.</strong></p><p>Aut: '+counts.vehicles+
+      ', wpisów serwisu: '+counts.records+', tankowań: '+counts.refuels+', części: '+counts.parts+', odczytów: '+counts.readings+
+      '.</p><p>Nie zapisano danych do garażu i nie wysłano pliku.'+
+      (ok?'':' Nie udało się zapamiętać wyniku testu.')+'</p>',()=>true,{submit:'Zamknij'});
+  }catch{
+    toast('Test kopii nieudany. Plik uszkodzony, zbyt duży lub w nieobsługiwanym formacie. Garaż bez zmian.');
   }
 });
 window.addEventListener('hashchange',() => {
@@ -1601,6 +1693,7 @@ window.addEventListener('hashchange',() => {
 });
 window.addEventListener('storage',event => {
   if (event.key === STORAGE_KEY || event.key === null) syncStorage(localStorage.getItem(STORAGE_KEY));
+  else if(event.key === BACKUP_STATE_KEY) updateBackupStatus();
 });
 let visibleDate = localDate();
 document.addEventListener('visibilitychange',() => {

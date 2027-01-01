@@ -1,4 +1,4 @@
-const CACHE = 'moje-auta-v16';
+const CACHE = 'moje-auta-v17';
 const ROOT = new URL('./', self.location.href);
 const FILES = ['./', './index.html', './garage-ui.css', './garage-main.js', './garage-ocr.mjs', './weekly-client.mjs', './weekly-check.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './kokpit-samochod.png', './kokpit-mazda.png'];

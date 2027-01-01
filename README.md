@@ -28,3 +28,7 @@ Więcej informacji znajduje się w [instrukcji uruchomienia](START-TUTAJ.txt).
 ## Tankowania LPG i PB
 
 Każde tankowanie ma rodzaj paliwa, datę, przebieg całkowity ODO, litry, opcjonalny koszt oraz oznaczenie pełnego baku lub pominiętego tankowania. Możesz użyć istniejącego lokalnego OCR licznika. LPG i PB są liczone osobno od pełnego do pełnego baku, z uwzględnieniem częściowych tankowań. Dystans to całkowity przebieg pojazdu; nie sumujemy nakładających się dystansów LPG i PB. Koszty tankowań są liczone raz, razem z wydatkami serwisowymi. Dane i zdjęcia pozostają lokalne; zdjęcia służą wyłącznie do odczytu. Kopia JSON i CSV zawierają tankowania. Starsze kopie bez tankowań pozostają prawidłowe.
+
+## Kopia i test odtworzenia
+
+W Ustawieniach lub w przypomnieniu Kokpitu wybierz **Eksportuj kopię**. Zapisz JSON poza aplikacją. Następnie wybierz **Sprawdź kopię** i wskaż zapisany plik. Test waliduje i odtwarza dane w odizolowanej pamięci, pokazuje liczbę aut, serwisów, tankowań, części i odczytów; nie nadpisuje garażu. Na urządzeniu zapamiętywana jest tylko data i lokalny skrót SHA-256, nie dodatkowy plik danych. Po zmianie danych lub po siedmiu dniach od testu Kokpit przypomina o nowej kopii. Samo przygotowanie eksportu nie dowodzi zapisania pliku; za wykonanie kopii odpowiada użytkownik. Import pozostaje odrębną operacją z podglądem scalenia oraz osobnym potwierdzeniem zastąpienia. Wszystko działa lokalnie i offline, bez wysyłania danych.
