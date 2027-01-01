@@ -1,10 +1,10 @@
-const CACHE = 'moje-auta-v15';
+const CACHE = 'moje-auta-v16';
 const ROOT = new URL('./', self.location.href);
 const FILES = ['./', './index.html', './garage-ui.css', './garage-main.js', './garage-ocr.mjs', './weekly-client.mjs', './weekly-check.mjs', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './kokpit-samochod.png', './kokpit-mazda.png'];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES.map(file=>new Request(new URL(file,ROOT),{cache:"reload"})))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {

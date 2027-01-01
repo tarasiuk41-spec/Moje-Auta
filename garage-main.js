@@ -66,10 +66,11 @@ const MAZDA_2018_VARIANTS = {
 };
 const PAGES = [
   ['kokpit','Kokpit','Kokpit','dashboard'], ['dziennik','Dziennik serwisu','Dziennik','wrench'],
-  ['polka','Moja półka','Półka','box'], ['koszty','Podsumowanie kosztów','Koszty','wallet'],
+  ['tankowania','Tankowania','Paliwo','fuel'], ['polka','Moja półka','Półka','box'], ['koszty','Podsumowanie kosztów','Koszty','wallet'],
   ['ustawienia','Ustawienia','Ustawienia','settings']
 ];
 const ICONS = {
+  fuel:'<path d="M3 21h12M5 21V4h8v17M6 6h6v6H6M13 14h2l2 3h2a2 2 0 0 0 2-2V8l-3-3m3 6h-3V8"/>',
   car:'<path d="m5 11 1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11M5 11h14a2 2 0 0 1 2 2v4H3v-4a2 2 0 0 1 2-2ZM5 17v2m14-2v2M7 14h2m6 0h2"/>',
   dashboard:'<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
   wrench:'<path d="M14.8 6.3 18 3a5.3 5.3 0 0 0-6.9 6.9l-7.8 7.8a2.1 2.1 0 0 0 3 3l7.8-7.8A5.3 5.3 0 0 0 21 6l-3.3 3.2Z"/>',
@@ -172,6 +173,13 @@ function validRecord(item) {
       str(part.code) && int(part.quantity,9999) && part.quantity > 0);
 }
 
+function validRefuel(r) {
+  return hasId(r) && (r.fuel === undefined || r.fuel === '' || ['LPG','PB'].includes(r.fuel)) &&
+    validDate(r.date) && int(r.mileage,9999999) &&
+    Number.isFinite(r.liters) && r.liters > 0 && r.liters <= 2000 &&
+    (r.cost === null || int(r.cost,999999999)) &&
+    typeof r.full === 'boolean' && (r.missed === undefined || typeof r.missed === 'boolean');
+}
 function validVehicle(vehicle) {
   return hasId(vehicle) && str(vehicle.make) && vehicle.make.trim() && str(vehicle.model) && vehicle.model.trim() &&
     (vehicle.nickname === undefined || str(vehicle.nickname,80)) &&
@@ -182,6 +190,7 @@ function validVehicle(vehicle) {
       reading && validDate(reading.date) && int(reading.mileage,9999999)))) &&
     ['technical','oc','ac','tankStart','tankDue'].every(key => optionalDate(vehicle[key])) &&
     typeof vehicle.hasLpg === 'boolean' && (vehicle.demo === undefined || typeof vehicle.demo === 'boolean') &&
+    (vehicle.refuels === undefined || (Array.isArray(vehicle.refuels) && vehicle.refuels.every(validRefuel) && unique(vehicle.refuels))) &&
     Array.isArray(vehicle.records) && vehicle.records.every(validRecord) && unique(vehicle.records) &&
     Array.isArray(vehicle.shelf) && vehicle.shelf.every(item => hasId(item) && str(item.name) && item.name.trim() &&
       str(item.code) && (item.category === '' || CATEGORIES.includes(item.category)) &&
@@ -254,6 +263,35 @@ const vehicleName = vehicle => vehicle.nickname || vehicleModel(vehicle);
 const recordName = record => record.type === 'repair' ? record.title : TYPES[record.type].name;
 const partLabel = part => part.name + (part.code ? ' · ' + part.code : '') + ' × ' + part.quantity;
 const sortRecords = (a,b) => b.date.localeCompare(a.date) || (b.mileage ?? -1) - (a.mileage ?? -1);
+const refuelsOf = vehicle => vehicle.refuels || [];
+const fuelLabel = fuel => ['LPG','PB'].includes(fuel) ? fuel : 'Nieoznaczone';
+const fuelNumber = new Intl.NumberFormat('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2});
+function fuelSegments(refuels) {
+  const sorted=[...refuels].sort((a,b)=>a.date.localeCompare(b.date)||a.mileage-b.mileage);
+  const state=new Map(),results=[];let prior=-1;
+  for(const entry of sorted){
+    if(!['LPG','PB'].includes(entry.fuel)||entry.mileage<prior)for(const x of state.values())x.broken=true;
+    prior=entry.mileage;
+    if(!['LPG','PB'].includes(entry.fuel))continue;
+    const x=state.get(entry.fuel)||{start:null,liters:0,cost:0,known:true,broken:false};state.set(entry.fuel,x);
+    x.liters+=entry.liters;
+    if(entry.cost===null)x.known=false;else x.cost+=entry.cost;
+    if(entry.missed)x.broken=true;
+    if(!entry.full)continue;
+    const distance=x.start?entry.mileage-x.start.mileage:0;
+    if(distance>0&&!x.broken)results.push({id:entry.id,fuel:entry.fuel,date:entry.date,distance,liters:x.liters,l100:x.liters*100/distance,cost:x.known?x.cost:null});
+    x.start=entry;x.liters=0;x.cost=0;x.known=true;x.broken=false;
+  }
+  return results;
+}
+function fuelSummary(refuels,fuel){
+  const purchases=refuels.filter(r=>fuelLabel(r.fuel)===fuel),segs=fuelSegments(refuels).filter(s=>s.fuel===fuel);
+  const distance=segs.reduce((n,s)=>n+s.distance,0);
+  const liters=segs.reduce((n,s)=>n+s.liters,0);
+  return {fuel,purchases,segs,distance,liters:purchases.reduce((n,r)=>n+r.liters,0),
+    cost:purchases.reduce((n,r)=>n+(r.cost??0),0),costMissing:purchases.some(r=>r.cost===null),
+    average:distance?liters*100/distance:null, costPer100:distance&&segs.every(s=>s.cost!==null)?segs.reduce((n,s)=>n+s.cost,0)*100/distance:null};
+}
 const nextMileage = record => record.intervalKm && record.mileage !== null ? record.mileage + record.intervalKm : null;
 const daysLabel = value => number.format(Math.abs(value)) + (Math.abs(value) === 1 ? ' dzień' : ' dni');
 const amountLabel = (value, unit) => unit === 'km' ? km(Math.abs(value)) : daysLabel(value);
@@ -463,7 +501,8 @@ function dashboard(vehicle) {
     '<section class="hero" aria-label="Aktualny przebieg">' + gaugeArt() + '<div class="hero-copy"><div class="hero-label">' + icon('gauge') +
     ' Ostatni zapisany przebieg</div><div class="hero-number"><strong>' + number.format(vehicle.mileage) +
     '</strong><span>km</span></div><p>' + (vehicle.mileageDate ? 'Ostatnia aktualizacja: ' + formattedDate(vehicle.mileageDate) : 'Dodaj odczyt licznika') +
-    '</p>' + '<p>' + esc(forecastSummary) + '</p>' + '</div><div class="hero-actions">' + button('Dodaj serwis','quick-service','plus','primary') + button('Aktualizuj licznik','mileage','gauge') + '</div></section>' +
+    '</p>' + '<p>' + esc(forecastSummary) + '</p>' + '</div><div class="hero-actions">' + button('Dodaj serwis','quick-service','plus','primary') + button('Tankowanie','new-refuel','fuel') + button('Aktualizuj licznik','mileage','gauge') + '</div></section>' +
+    section('Spalanie paliwa','Średnia od pełnego do pełnego baku') + fuelCards(vehicle) +
     section('Terminy i przeglądy') + '<div class="tiles">' + serviceTile('oil',oil,'') +
     (vehicle.hasLpg ? serviceTile('lpg',lpg,tankText) : tile('Instalacja LPG','flame','blue',null,'Włącz LPG w danych auta')) +
     tile('Badanie techniczne','calendar','yellow',technical,technical ? formattedDate(technical.date) : 'Ustaw datę w danych auta') +
@@ -559,6 +598,30 @@ function shelf(vehicle) {
       empty('Półka jest pusta','Zapisz numer sprawdzonej części i ilość, którą masz w garażu.','box',button('Dodaj część','new-part','plus','primary')));
 }
 
+function fuelCards(vehicle){
+  return '<div class="stats">'+['LPG','PB'].map(fuel=>{
+    const f=fuelSummary(refuelsOf(vehicle),fuel);
+    return '<div class="stat">'+pictogram('fuel',fuel==='LPG'?'blue':'green')+'<p>'+fuel+' • Średnie spalanie</p><strong>'+
+      (f.average===null?'—':fuelNumber.format(f.average)+' l/100 km')+'</strong><p>'+
+      (f.costPer100===null?'Koszt / 100 km: —':'Koszt / 100 km: '+money(f.costPer100))+'</p>'+
+      '<p>'+(f.purchases.length?'Tankowania: '+fuelNumber.format(f.liters)+' l • '+money(f.cost)+(f.costMissing?' (częściowo)':''):'Brak tankowań')+'</p></div>';
+  }).join('')+'</div>';
+}
+function refuelPage(vehicle){
+  const rows=refuelsOf(vehicle),byId=new Map(fuelSegments(rows).map(s=>[s.id,s]));
+  const unknown=rows.filter(r=>!['LPG','PB'].includes(r.fuel));
+  return heading('Tankowania',vehicleName(vehicle),button('Dodaj tankowanie','new-refuel','plus','primary'))+
+    fuelCards(vehicle)+'<p class="form-note">Spalanie każdego paliwa liczymy osobno: pełny bak → pełny bak, z tankowaniami częściowymi. Dystans to całkowity przebieg auta, nie kilometry przejechane wyłącznie na LPG lub PB. Nie sumujemy tych dystansów.</p>'+
+    (unknown.length?'<p class="form-note">Nieoznaczone tankowania zachowano, ale nie są liczone do spalania. Edytuj wpis i wybierz paliwo.</p>':'')+
+    section('Historia tankowań')+(rows.length?'<div class="records">'+[...rows].sort(sortRecords).map(r=>{
+      const seg=byId.get(r.id);
+      return '<article class="record">'+pictogram('fuel',r.fuel==='LPG'?'blue':'green')+'<div class="record-main"><h3>'+fuelLabel(r.fuel)+' • '+formattedDate(r.date)+'</h3>'+
+      '<div class="record-meta"><span>'+km(r.mileage)+'</span><span>'+fuelNumber.format(r.liters)+' l</span><strong>'+(r.cost===null?'bez kwoty':money(r.cost))+'</strong></div>'+
+      '<div class="tags">'+badge(r.full?'Do pełna':'Częściowe')+(r.missed?badge('Pominięte tankowanie','yellow'):'')+
+      (seg?badge(fuelNumber.format(seg.l100)+' l/100 km','green'):'')+'</div></div><div class="row-actions">'+
+      button('Edytuj tankowanie','edit-refuel','edit','',r.id)+'</div></article>';
+    }).join('')+'</div>':empty('Brak tankowań','Pierwsze pełne tankowanie wyznacza początek pomiaru. Następne pełne tankowanie tego samego paliwa obliczy spalanie.','fuel',button('Dodaj pierwsze tankowanie','new-refuel','plus','primary')));
+}
 const totalCost = records => records.reduce((sum,record) => sum + (record.cost ?? 0),0);
 
 function costCards(total,annual,year) {
@@ -573,9 +636,9 @@ function garageCosts(year) {
   if (!vehicles.length) return '<section class="garage-costs">' + title +
     '<div class="panel"><p>Dodaj samochód, aby zobaczyć łączne wydatki garażu.</p></div></section>';
   const breakdown = vehicles.map(vehicle => ({
-    name:vehicleName(vehicle),total:totalCost(vehicle.records),
-    annual:totalCost(vehicle.records.filter(record => record.date.startsWith(year + '-'))),
-    unknown:vehicle.records.filter(record => record.cost === null).length
+    name:vehicleName(vehicle),total:totalCost([...vehicle.records,...refuelsOf(vehicle)]),
+    annual:totalCost([...vehicle.records,...refuelsOf(vehicle)].filter(record => record.date.startsWith(year + '-'))),
+    unknown:[...vehicle.records,...refuelsOf(vehicle)].filter(record => record.cost === null).length
   }));
   const total = breakdown.reduce((sum,car) => sum + car.total,0);
   const annual = breakdown.reduce((sum,car) => sum + car.annual,0);
@@ -589,8 +652,8 @@ function garageCosts(year) {
 
 function costs(vehicle) {
   const year = localDate().slice(0,4);
-  const current = vehicle.records.filter(record => record.date.startsWith(year + '-'));
-  const total = totalCost(vehicle.records);
+  const current = [...vehicle.records,...refuelsOf(vehicle)].filter(record => record.date.startsWith(year + '-'));
+  const total = totalCost([...vehicle.records,...refuelsOf(vehicle)]);
   return heading('Podsumowanie kosztów','') + garageCosts(year) +
     '<section class="vehicle-costs"><div class="section-heading"><h2>' + esc(vehicleName(vehicle)) +
     '</h2><div class="row-actions">' + button('CSV','export-csv','download','','','Eksportuj CSV wybranego auta') +
@@ -603,7 +666,12 @@ function costs(vehicle) {
       const annual = totalCost(current.filter(record => record.type === key));
       return '<div class="cost-row"><span>' + type.name + '</span><strong>' + money(overall) + '</strong><span class="year-cost">' +
         money(annual) + '</span>' + miniProgress(total ? overall / total * 100 : 0,'','Udział w wydatkach: ' + type.name) + '</div>';
-    }).join('') + '</div></section>';
+    }).join('') + ['LPG','PB','Nieoznaczone'].filter(f=>refuelsOf(vehicle).some(r=>fuelLabel(r.fuel)===f)).map(f=>{
+      const gross=totalCost(refuelsOf(vehicle).filter(r=>fuelLabel(r.fuel)===f));
+      const annual=totalCost(refuelsOf(vehicle).filter(r=>fuelLabel(r.fuel)===f&&r.date.startsWith(year+'-')));
+      return '<div class="cost-row"><span>Paliwo '+f+'</span><strong>'+money(gross)+'</strong><span class="year-cost">'+money(annual)+'</span>'+
+        miniProgress(total?gross/total*100:0,'','Udział w wydatkach: '+f)+'</div>';
+    }).join('') + '</div>'+section('Spalanie paliwa')+fuelCards(vehicle)+'</section>';
 }
 
 function vehicleManager() {
@@ -656,7 +724,7 @@ function render() {
   $('#theme-button').title = garage.theme === 'dark' ? 'Włącz tryb jasny' : 'Włącz tryb ciemny';
   $('#theme-button').setAttribute('aria-label',$('#theme-button').title);
   $('#offline-status').textContent = offlineReady ? 'Gotowy do pracy offline' : 'Dane na tym urządzeniu';
-  const views = {kokpit:dashboard,dziennik:journal,polka:shelf,koszty:costs};
+  const views = {kokpit:dashboard,dziennik:journal,tankowania:refuelPage,polka:shelf,koszty:costs};
   $('#main').innerHTML = (bootError ? '<p role="alert">' + esc(bootError) + '</p>' : '') +
     (page === 'ustawienia' ? settings() : vehicle ? views[page](vehicle) :
       heading(PAGES.find(item => item[0] === page)[1],'Moje Auta') + empty('Dodaj pierwsze auto',
@@ -666,7 +734,7 @@ function render() {
 }
 
 const PLACEHOLDER = {year:0,nickname:'',make:'',model:'',engine:'',vin:'',registration:'',mileage:0,mileageDate:'',technical:'',
-  oc:'',ac:'',hasLpg:false,tankStart:'',tankDue:'',records:[],readings:[],shelf:[]};
+  oc:'',ac:'',hasLpg:false,tankStart:'',tankDue:'',records:[],readings:[],shelf:[],refuels:[]};
 
 function field(name,label,value,attributes = '',type = 'text',wide = false) {
   return '<label' + (wide ? ' class="wide"' : '') + '>' + label + '<input name="' + name + '" type="' + type +
@@ -933,10 +1001,7 @@ function removeVehicles(predicate) {
   return save({...garage,vehicles,selectedId},'Usunięto dane pojazdu.');
 }
 
-function mileageForm(vehicle) {
-  dialog('Aktualizuj licznik','<p>Aktualny przebieg: <strong>' + km(vehicle.mileage) + '</strong></p><div class="form-grid">' +
-    numericField('mileage','Nowy stan licznika [km]','',vehicle.mileage,9999999,'required inputmode="numeric"') + '</div>' +
-    '<section class="mileage-photo" aria-labelledby="mileage-photo-title">' +
+function mileagePhotoControls(){return '<section class="mileage-photo" aria-labelledby="mileage-photo-title">' +
     '<h3 id="mileage-photo-title">Odczytaj ze zdjęcia</h3>' +
     '<p class="form-note">Na postoju zrób z bliska zdjęcie przebiegu całkowitego (ODO), nie licznika dziennego (TRIP). Zdjęcie nie jest wysyłane ani zapisywane.</p>' +
     '<div class="mileage-photo-actions"><button type="button" class="button" id="mileage-take-photo">Zrób zdjęcie</button>' +
@@ -945,7 +1010,12 @@ function mileageForm(vehicle) {
     '<input type="file" id="mileage-picture-file" accept="image/*" hidden>' +
     '<img class="mileage-preview" alt="Podgląd zdjęcia licznika" hidden>' +
     '<p class="form-note" id="mileage-photo-status" role="status" aria-live="polite"></p>' +
-    '<div class="mileage-photo-actions" id="mileage-photo-options"></div></section>',
+    '<div class="mileage-photo-actions" id="mileage-photo-options"></div></section>';}
+
+function mileageForm(vehicle) {
+  dialog('Aktualizuj licznik','<p>Aktualny przebieg: <strong>' + km(vehicle.mileage) + '</strong></p><div class="form-grid">' +
+    numericField('mileage','Nowy stan licznika [km]','',vehicle.mileage,9999999,'required inputmode="numeric"') + '</div>' +
+    mileagePhotoControls(),
     data => {
       const current=garage.vehicles.find(item=>item.id===vehicle.id);
       if(!current)return false;
@@ -958,7 +1028,7 @@ function mileageForm(vehicle) {
   mountMileagePhoto(vehicle);
 }
 
-function mountMileagePhoto(vehicle){
+function mountMileagePhoto(vehicle,{allowHistorical=false,saveLabel='Zapisz przebieg'}={}){
   const modal=$('#dialog'), form=modal.querySelector('form');
   const field=form.elements.mileage, status=form.querySelector('#mileage-photo-status');
   const options=form.querySelector('#mileage-photo-options'), preview=form.querySelector('.mileage-preview');
@@ -969,9 +1039,9 @@ function mountMileagePhoto(vehicle){
   const isCurrent=controller=>!controller.signal.aborted&&session===controller&&form.isConnected&&modal.open;
   function apply(value){
     const current=garage.vehicles.find(item=>item.id===vehicle.id);
-    if(!current||value<current.mileage){status.textContent='Odczyt jest niższy niż zapisany przebieg. Nie wstawiono go.';return;}
+    if(!current||(!allowHistorical&&value<current.mileage)){status.textContent='Odczyt jest niższy niż zapisany przebieg. Nie wstawiono go.';return;}
     field.value=String(value);field.setCustomValidity('');options.replaceChildren();
-    status.textContent='Wpisano '+km(value)+'. Porównaj liczbę ze zdjęciem i wybierz „Zapisz przebieg”.';
+    status.textContent='Wpisano '+km(value)+'. Porównaj liczbę ze zdjęciem i wybierz „'+saveLabel+'”.';
   }
   async function read(file){
     session?.abort();revokePreview();
@@ -984,7 +1054,7 @@ function mountMileagePhoto(vehicle){
     try{
       const {recognizeOdometer}=await import('./garage-ocr.mjs?v=photo-1');
       if(!isCurrent(controller))return;
-      const reading=await recognizeOdometer(file,vehicle.mileage,{signal:controller.signal,onStatus:progress=>{
+      const reading=await recognizeOdometer(file,allowHistorical?0:vehicle.mileage,{signal:controller.signal,onStatus:progress=>{
         if(isCurrent(controller)&&Number.isFinite(progress))status.textContent='Odczytuję cyfry… '+progress+'%';
       }});
       if(!isCurrent(controller))return;
@@ -1014,6 +1084,39 @@ function mountMileagePhoto(vehicle){
     form.querySelector('#'+buttonId).addEventListener('click',()=>input.click());
     input.addEventListener('change',()=>{const file=input.files?.[0];input.value='';if(file)read(file);});
   }
+}
+
+function refuelForm(vehicle,record){
+  if(!vehicle)return;
+  const r=record||{fuel:'',date:localDate(),mileage:'',liters:'',cost:null,full:true,missed:false};
+  dialog(record?'Edytuj tankowanie':'Dodaj tankowanie','<div class="form-grid">'+
+    '<fieldset class="wide fuel-choices"><legend>Rodzaj paliwa</legend>'+
+    ['LPG','PB'].map(f=>'<label class="fuel-choice"><input type="radio" name="fuel" value="'+f+'" required'+(r.fuel===f?' checked':'')+'><span>'+f+'</span></label>').join('')+
+    (record&&!r.fuel?'<p class="form-note">Wpis nieoznaczony: wybierz właściwe paliwo.</p>':'')+'</fieldset>'+
+    dateField('date','Data',r.date,'required max="'+localDate()+'"')+
+    numericField('mileage','Przebieg całkowity ODO [km]',r.mileage,0,9999999,'required')+
+    numericField('liters','Ilość paliwa [l]',r.liters,.001,2000,'required',.001)+
+    costField(r.cost===null?'':(r.cost/100).toFixed(2).replace('.',','))+
+    '<fieldset class="checks"><label><input type="checkbox" name="full"'+(r.full?' checked':'')+'> Tankowanie do pełna</label>'+
+    '<label><input type="checkbox" name="missed"'+(r.missed?' checked':'')+'> Pominięto wcześniejsze tankowanie tego paliwa</label></fieldset>'+
+    '<p class="form-note">Pierwszy pełny bak rozpoczyna pomiar. Wynik pojawi się po kolejnym pełnym tankowaniu tego samego paliwa.</p></div>'+mileagePhotoControls(),data=>{
+      const current=garage.vehicles.find(v=>v.id===vehicle.id);if(!current)return false;
+      const fuel=dataText(data,'fuel'),date=dataText(data,'date'),mileage=dataNumber(data,'mileage'),liters=dataNumber(data,'liters'),cost=dataText(data,'cost');
+      if(!['LPG','PB'].includes(fuel))return requireText('fuel','Wybierz LPG lub PB.');
+      if(!validDate(date)||date>localDate())return requireText('date','Podaj prawidłową datę bez przyszłości.');
+      if(!dataText(data,'mileage')||!int(mileage,9999999))return requireText('mileage','Podaj przebieg całkowity.');
+      if(!Number.isFinite(liters)||liters<=0||liters>2000)return requireText('liters','Podaj dodatnią ilość paliwa.');
+      const entry={id:record?.id||id(),fuel,date,mileage,liters,cost:cost?Math.round(Number(cost.replace(',','.'))*100):null,full:data.has('full'),missed:data.has('missed')};
+      if(!validRefuel(entry))return false;
+      const all=refuelsOf(current),others=all.filter(x=>x.id!==entry.id);
+      if(others.some(x=>(x.date<date&&x.mileage>mileage)||(x.date>date&&x.mileage<mileage))||
+        current.mileageDate&&((date>current.mileageDate&&mileage<current.mileage)||(date<current.mileageDate&&mileage>current.mileage)))
+        return requireText('mileage','Przebieg nie zgadza się z wcześniejszym lub późniejszym odczytem. Sprawdź datę i licznik.');
+      const saved={...current,refuels:record?all.map(x=>x.id===entry.id?entry:x):[...all,entry]};
+      const updated=(!current.mileageDate||date>=current.mileageDate&&mileage>current.mileage)?updateReading(saved,mileage,date):saved;
+      return saveVehicle(updated,'Zapisano tankowanie.');
+    },{submit:'Zapisz tankowanie',focus:'fuel'});
+  mountMileagePhoto(vehicle,{allowHistorical:true,saveLabel:'Zapisz tankowanie'});
 }
 
 function recordFields(record) {
@@ -1254,13 +1357,14 @@ function exportJson(value,name) {
 function exportCsv(vehicle) {
   const header = ['Data','Rodzaj wpisu','Nazwa','Nr katalogowy / OEM','Kategoria','Przebieg [km]','Koszt [PLN]',
     'Lepkość oleju','Model oleju','Filtry','Zakres LPG','Interwał [km]','Interwał [miesiące]',
-    'Następny termin','Następny przebieg [km]','Części z półki','Notatka'];
+    'Następny termin','Następny przebieg [km]','Części z półki','Notatka','Paliwo','Litry','Pełny bak','Pominięto tankowanie'];
   const rows = [...vehicle.records].sort(sortRecords).map(record => [
     record.date,TYPES[record.type].name,recordName(record),record.code,record.category,record.mileage ?? '',
     record.cost === null ? '' : (record.cost / 100).toFixed(2).replace('.',','),record.oilViscosity,record.oilModel,record.filters.join(', '),record.scope,
     record.intervalKm || '',record.intervalMonths || '',record.intervalMonths ? shiftMonths(record.date,record.intervalMonths) : '',
-    nextMileage(record) ?? '',record.parts.map(partLabel).join(', '),record.note
+    nextMileage(record) ?? '',record.parts.map(partLabel).join(', '),record.note,'','','',''
   ]);
+  rows.push(...[...refuelsOf(vehicle)].sort(sortRecords).map(r=>[r.date,'Tankowanie','', '', '',r.mileage,r.cost===null?'':(r.cost/100).toFixed(2).replace('.',','),'','','','','','','','','','',fuelLabel(r.fuel),r.liters,r.full?'tak':'nie',r.missed?'tak':'nie']));
   const csvCell = value => {
     let text = String(value);
     if (typeof value === 'string' && /^[\s\uFEFF]*[=+\-@]/.test(text)) text = "'" + text;
@@ -1310,6 +1414,8 @@ const actions = {
   'vin-engine':(_vehicle,value) => applyVinField('engine',value),
   'vin-year':(_vehicle,value) => applyVinField('year',value),
   'mileage':vehicle => mileageForm(vehicle),
+  'new-refuel':vehicle => refuelForm(vehicle),
+  'edit-refuel':(vehicle,key) => {const r=refuelsOf(vehicle).find(x=>x.id===key);if(r)refuelForm(vehicle,r);},
   'new-record':vehicle => recordForm(vehicle),
   'quick-service':vehicle => {if(vehicle)recordForm(vehicle,{quick:true});},
   'new-oil':vehicle => recordForm(vehicle,{type:'oil'}),
@@ -1373,7 +1479,7 @@ $('#dialog').addEventListener('submit',event => {
   if (dialogSubmit?.(readData()) === true && $('#dialog').open) $('#dialog').close();
 });
 function mergeBackup(local,backup,selected=new Set()) {
-  const count={cars:0,records:0,parts:0,readings:0,mileage:0,duplicates:0,conflicts:0,resolved:0};
+  const count={cars:0,records:0,refuels:0,parts:0,readings:0,mileage:0,duplicates:0,conflicts:0,resolved:0};
   const notes=[];
   const flag=(name,label,choice=null,stableKey='')=>{
     count.conflicts++;
@@ -1400,8 +1506,8 @@ function mergeBackup(local,backup,selected=new Set()) {
         const original=sig(prior), nextCode=kind==='parts'?partCode(entry):'', currentCode=kind==='parts'?partCode(prior):'';
         const sameContent=(tokens.get(token)||0)>(original===token?1:0);
         const duplicateCode=nextCode&&(codes.get(nextCode)||0)>(currentCode===nextCode?1:0);
-        const label=kind==='parts' ? 'Różne wersje części: '+entry.name : 'Różne wersje wpisu: '+(entry.title||TYPES[entry.type].name)+' · '+entry.date;
-        const describe=x=>kind==='parts' ?
+        const label=kind==='refuels' ? 'Różne wersje tankowania: '+fuelLabel(entry.fuel)+' • '+entry.date : kind==='parts' ? 'Różne wersje części: '+entry.name : 'Różne wersje wpisu: '+(entry.title||TYPES[entry.type].name)+' · '+entry.date;
+        const describe=x=>kind==='refuels' ? fuelLabel(x.fuel)+' • '+x.date+' • '+km(x.mileage)+' • '+fuelNumber.format(x.liters)+' l • '+(x.cost===null?'bez kwoty':money(x.cost)) : kind==='parts' ?
           x.name+(x.code?' · '+x.code:'')+' · '+x.quantity+' szt.'+(x.note?' · '+x.note.slice(0,100):'') :
           (x.title||TYPES[x.type].name)+' · '+x.date+' · '+(x.mileage===null?'bez przebiegu':km(x.mileage))+' · '+(x.cost===null?'bez kwoty':money(x.cost))+
            (x.scope?' · '+x.scope.slice(0,90):'')+(x.oilModel?' · '+x.oilModel:'')+(x.oilViscosity?' · '+x.oilViscosity:'')+
@@ -1434,7 +1540,7 @@ function mergeBackup(local,backup,selected=new Set()) {
       flag(name,'Niejednoznaczny VIN lub ID; pojazd pominięto.');continue;
     }
     const idx=sameId>=0?sameId:matches.length?matches[0]:-1;
-    if(idx<0){cars.push(from);count.cars++;count.records+=from.records.length;count.parts+=from.shelf.length;count.readings+=(from.readings||[]).length;continue;}
+    if(idx<0){cars.push(from);count.cars++;count.records+=from.records.length;count.refuels+=refuelsOf(from).length;count.parts+=from.shelf.length;count.readings+=(from.readings||[]).length;continue;}
     const to=cars[idx];
     if(fields.some(k=>(k==='vin'?normalizeVin(to.vin)!==normalizeVin(from.vin):(to[k]??'')!==(from[k]??'')))){
       flag(name,'Różnią się dane auta lub terminy; pozostawiono bieżące.');
@@ -1442,7 +1548,7 @@ function mergeBackup(local,backup,selected=new Set()) {
     const readings=[...(to.readings||[])], pairs=new Set(readings.map(r=>r.date+'/'+r.mileage));
     if(to.mileageDate)pairs.add(to.mileageDate+'/'+to.mileage);
     for(const r of from.readings||[]){const pair=r.date+'/'+r.mileage;if(pairs.has(pair)){count.duplicates++;continue;}pairs.add(pair);readings.push(r);count.readings++;}
-    let next={...to,records:fuse(to.records,from.records,'records',name,to.id),shelf:fuse(to.shelf,from.shelf,'parts',name,to.id),readings};
+    let next={...to,refuels:fuse(refuelsOf(to),refuelsOf(from),'refuels',name,to.id),records:fuse(to.records,from.records,'records',name,to.id),shelf:fuse(to.shelf,from.shelf,'parts',name,to.id),readings};
     if(from.mileageDate>to.mileageDate&&from.mileage>=to.mileage){next={...next,mileage:from.mileage,mileageDate:from.mileageDate};count.mileage++;}
     else if(from.mileageDate&&((from.mileageDate===to.mileageDate&&from.mileage!==to.mileage)||(from.mileageDate>to.mileageDate&&from.mileage<to.mileage))){
       flag(name,'Sprzeczny bieżący przebieg; pozostawiono obecny.');
@@ -1454,7 +1560,7 @@ function mergeBackup(local,backup,selected=new Set()) {
 
 function previewBackup(backup){
   const base=garage, plan=mergeBackup(base,backup), a=plan.count;
-  const summary='Do dodania: '+a.cars+' aut, '+a.records+' wpisów, '+a.parts+' części i '+a.readings+' odczytów. Nowszy przebieg: '+a.mileage+' aut. Pominięte duplikaty: '+a.duplicates+'. Konflikty: '+a.conflicts+'.';
+  const summary='Do dodania: '+a.cars+' aut, '+a.records+' wpisów serwisu, '+a.refuels+' tankowań, '+a.parts+' części i '+a.readings+' odczytów. Nowszy przebieg: '+a.mileage+' aut. Pominięte duplikaty: '+a.duplicates+'. Konflikty: '+a.conflicts+'.';
   const items=plan.notes.map(n=>'<li><strong>'+esc(n.name)+'</strong>: '+esc(n.label)+
     (n.choice?selectField('mergeChoice'+n.key,'Zachowaj wersję',[
        ['local','Tutaj: '+n.choice[0]],['backup','Z kopii: '+n.choice[1]]
@@ -1466,7 +1572,7 @@ function previewBackup(backup){
       if(garage!==base){previewBackup(backup);return false;}
       const selected=new Set(plan.notes.filter(n=>n.choice && dataText(data,'mergeChoice'+n.key)==='backup').map(n=>n.key));
       const resolved=mergeBackup(base,backup,selected);
-      if(!['cars','records','parts','readings','mileage','resolved'].some(k=>resolved.count[k])){toast('Nie ma nowych danych do zapisania.');return true;}
+      if(!['cars','records','refuels','parts','readings','mileage','resolved'].some(k=>resolved.count[k])){toast('Nie ma nowych danych do zapisania.');return true;}
       filters={type:'all',query:''};
       return save(resolved.next,'Scalono kopię. Pozostałe dane lokalne zachowano.');
     },{submit:'Scal kopię'});
